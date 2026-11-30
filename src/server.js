@@ -10,7 +10,6 @@ const { Server } = require('socket.io');
 const swaggerUi = require('swagger-ui-express');
 const swaggerDocument = require('../swagger.json');
 
-const { initDatabase } = require('./config/db');
 const errorHandler = require('./middleware/errorHandler');
 const { attachIoToRequest } = require('./middleware/attachIo');
 const { registerSocketHandlers } = require('./sockets');
@@ -79,23 +78,11 @@ app.use(errorHandler);
 // --- Start server ---
 const PORT = process.env.PORT || 3000;
 
-const startServer = async () => {
-  //let databaseReady = true;
-
-  // try {
-  //   await initDatabase();
-  // } catch (error) {
-  //   databaseReady = false;
-  //   console.warn('[DB] Initialization skipped:', error.message);
-  // }
-
+const startServer = () => {
   server.listen(PORT, () => {
     console.log(`[Server] Membership API running on http://localhost:${PORT}`);
     console.log(`[Server] Environment: ${process.env.NODE_ENV || 'development'}`);
     console.log(`[Server] Swagger API Documentation available at http://localhost:${PORT}/api-docs`);
-    // if (!databaseReady) {
-    //   console.log('[Server] Running in limited mode until MySQL is available.');
-    // }
   });
 };
 

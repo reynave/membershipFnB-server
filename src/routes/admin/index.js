@@ -14,6 +14,8 @@ const adminUsersRoutes        = require('./admin.users.routes');
 const adminVouchersRoutes     = require('./admin.vouchers.routes');
 const adminPromosRoutes       = require('./admin.promos.routes');
 const adminIgourmeteRoutes    = require('./admin.igourmete-imports.routes');
+const adminEpicposRoutes      = require('./admin.epicpos-sync.routes');
+const adminEpicposMembersRoutes = require('./admin.epicpos-members.routes');
 // NOTE: /api/admin/imports/member-sales (CSV import) sudah diarsipkan ke server/ARCHIVED/.
 
 const router = express.Router();
@@ -38,6 +40,10 @@ router.use('/uploads',      adminUploadsRoutes);
 router.use('/users',        adminUsersRoutes);
 router.use('/vouchers',     adminVouchersRoutes);
 router.use('/promos',       adminPromosRoutes);
+router.use('/imports/epicpos', adminEpicposRoutes);
 router.use('/imports',      adminIgourmeteRoutes);
+
+// --- EpixPOS member sync (langsung ke `members`, tanpa staging, x-api-key) ---
+router.use('/sync/epicPos/members', adminEpicposMembersRoutes);
 
 module.exports = router;

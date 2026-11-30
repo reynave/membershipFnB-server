@@ -2,7 +2,7 @@
 
 Dokumen ini adalah konteks utama bagi AI Agent baru yang masuk ke project ini. Baca seluruh dokumen sebelum mulai bekerja.
 
-> Verifikasi terakhir terhadap kode: **2026-11-26**. Kalau ada perubahan kode, update juga bagian dokumen yang terkait (endpoint, tabel, struktur folder, socket).
+> Verifikasi terakhir terhadap kode: **2026-11-30**. Kalau ada perubahan kode, update juga bagian dokumen yang terkait (endpoint, tabel, struktur folder, socket).
 
 ---
 
@@ -44,6 +44,9 @@ Catatan penting: **`members` = customer/member**, **`users` = staff/admin**. Dua
 | `BCRYPT_SALT_ROUNDS` | Salt bcrypt (`4` di dev) |
 | `POS_V1_JWT_REQUIRED` | `true` → `/api/v1/pos/*` wajib Bearer token POS; `false` → middleware auth di-skip |
 | `JWT_SECRET_MERCHANT` | Secret tambahan untuk kebutuhan merchant |
+| `SYNC_API_KEY` | API key server-to-server untuk `POST /api/v1/pos/checks` (push check EpixPOS dari epicExport) |
+| `EPICPOS_DEFAULT_OUTLET` | Opsional: outletCode default kalau request push tidak mengirimnya |
+| `EPICPOS_MERCHANT_MAP` | Opsional: JSON mapping outletCode → `merchantId` saat commit (`{}` → semua 0) |
 
 ---
 
@@ -57,10 +60,11 @@ src/
 		loadEnv.js               # Load .env
 	controllers/
 		v1/pos.controller.js     # Controller POS V1
+		v1/posChecks.controller.js # Controller push check EpixPOS (staging, auth x-api-key)
 		membership/              # auth, point, redeem, tiers, promos, vouchers, voucherRedeem, membersVoucher, sample
 		admin/                   # admin.members, admin.redemptions, admin.tiers, admin.transactions,
 		                         # admin.points, admin.users, admin.vouchers, admin.promos,
-		                         # admin.uploads, admin.igourmete-imports, sample
+		                         # admin.uploads, admin.igourmete-imports, admin.epicpos-sync, sample
 	helpers/
 		response.js              # success(res, data, message, status) & fail(res, message, status, errors)
 		memberId.js              # Generator ID member 20 digit (0000 + tahun + 12 digit) untuk members.id VARCHAR
@@ -74,6 +78,9 @@ src/
 		import/
 			igourmete-dbf.parser.js
 			igourmete.service.js
+		sync/
+			epicpos.helpers.js   # Konstanta + validasi + formatter (tanggal, outlet, severity)
+			epicpos.service.js   # Staging push check + list/detail/rows/commit/delete
 	routes/
 		index.js                 # Router /api (hanya health) — saat ini tidak dipakai server.js
 		health.routes.js         # GET /api/health
@@ -105,16 +112,18 @@ src/
 			admin.promos.routes.js
 			admin.uploads.routes.js
 			admin.igourmete-imports.routes.js   # di-mount di /api/admin/imports
+			admin.epicpos-sync.routes.js        # di-mount di /api/admin/imports/epicpos
 	middleware/
 		auth.js                  # JWT middleware member & admin (Bearer)
 		authPosV1.js             # Auth POS V1: lookup Bearer token ke users_token + merchant
+		authSyncKey.js           # Auth server-to-server: header x-api-key vs SYNC_API_KEY
 		attachIo.js              # Inject Socket.IO ke req.io
 		errorHandler.js          # Global error handler (pakai err.statusCode)
 		validateRequest.js       # Hasil express-validator -> 422
 	sockets/index.js           # Socket.IO handler (member:join, ping/pong)
 	reports/templates/         # EJS: members-report, transactions-daily-report, members-logs, users-logs
 public/upload/               # Upload gambar (disajikan sebagai /public/upload/<file>)
-scripts/                     # Smoke test manual: import igourmete (service + HTTP) & ID member
+scripts/                     # Smoke test manual: igourmete, EpixPOS sync, ID member, apply-epicpos-staging
 AI-agent/                    # Dokumen onboarding & task board (lihat bagian 10)
 ARCHIVED/                    # Stack import CSV lama (member-sales) — tidak dipakai
 swagger.json                 # Kontrak API (generate: npm run swagger)
@@ -232,8 +241,11 @@ Sumber kebenaran schema + seed: `AI-agent/table.sql`. Dump master lengkap (besar
 | `import_batch`, `import_line`, `import_member` | Sisa stack import CSV yang sudah diarsipkan (tidak dipakai) |
 | `dbf_import_batch` | Staging batch import DBF Igourmate |
 | `dbf_igourmete_daily` | Baris staging DBF harian (checkUid, member, checkDate, checkNo, checkTot, timeOpen, rawJson) |
+| `epicpos_sync_batch` | Header staging push check EpixPOS (source, outletCode, window, fingerprint, row/error/warning count, status, commit_result) |
+| `epicpos_check_daily` | Baris staging check EpixPOS (checkId, checkUid, bill, memberId, totalAmount, billDate, severity, message, rawJson) |
 
 `dbf_import_batch` + `dbf_igourmete_daily` DDL-nya ada di `AI-agent/igourmete-dbf-staging.sql` (tidak ada di `table.sql`).
+`epicpos_sync_batch` + `epicpos_check_daily` DDL-nya ada di `AI-agent/epicpos-sync-staging.sql` (terapkan: `node scripts/apply-epicpos-staging.js`).
 
 **Konvensi penting:**
 - `presence = 1` → data aktif / belum dihapus
@@ -290,6 +302,7 @@ Aturan request:
 | POST | `/api/v1/pos/points/in` | Bearer POS | Point masuk (`bill`, `totalAmount`, `billDate`, `note`, identifier) |
 | POST | `/api/v1/pos/redeem` | Bearer POS | Redeem point (`amount`, `transactionId`, identifier) |
 | POST | `/api/v1/pos/redeem-voucher` | Bearer POS | Tandai voucher member terpakai berdasarkan `barcode` |
+| POST | `/api/v1/pos/checks` | `x-api-key` (`SYNC_API_KEY`) | Push bulk check EpixPOS ke staging (`epicpos_sync_batch` + `epicpos_check_daily`), maks 500 baris/request; tidak menulis `transaction` |
 
 Contoh body point masuk:
 
@@ -349,6 +362,11 @@ Auth admin = JWT Bearer dari `POST /api/admin/auth/login` (tabel `users`).
 | GET | `/api/admin/imports/igourmete/:batchId/rows` | JWT | Baris staging (page/pageSize/severity/search) |
 | POST | `/api/admin/imports/igourmete/:batchId/commit` | JWT | Commit baris ke tabel `transaction` + buat baris `members` yang belum ada |
 | DELETE | `/api/admin/imports/igourmete/:batchId` | JWT | Hapus batch `STAGED` |
+| GET | `/api/admin/imports/epicpos` | JWT | List batch staging push EpixPOS |
+| GET | `/api/admin/imports/epicpos/:batchId` | JWT | Detail batch EpixPOS + `canCommit` |
+| GET | `/api/admin/imports/epicpos/:batchId/rows` | JWT | Baris staging (page/pageSize/severity/search) |
+| POST | `/api/admin/imports/epicpos/:batchId/commit` | JWT | Upsert baris valid ke `transaction` (`syncType = 'EpixPOS'`) |
+| DELETE | `/api/admin/imports/epicpos/:batchId` | JWT | Hapus batch `STAGED` |
 | GET | `/api/admin/reports` | — | List report registry (**auth masih di-comment**) |
 | GET | `/api/admin/reports/:reportKey` | — | Render report `html`/`json` (**auth masih di-comment**) |
 
@@ -482,6 +500,9 @@ Catatan:
 | `server/AI-agent/rules.md` | Aturan query SQL wajib (ringkasan; detail di bagian 9) |
 | `server/AI-agent/table.sql` | Schema + seed database |
 | `server/AI-agent/igourmete-dbf-staging.sql` | DDL tabel staging import DBF |
+| `server/AI-agent/epicpos-sync-staging.sql` | DDL tabel staging push check EpixPOS |
+| `server/AI-agent/epicpos-sync.md` | Kontrak sinkronisasi check EpixPOS (push → staging → commit) |
+| `server/AI-agent/epicpos-member-sync.md` | Kontrak push member EpixPOS (`Member` → `members`, tanpa staging) |
 | `server/AI-agent/membership-point.md` | Flow point masuk dari POS (jalur legacy `/api/membership/points/transactions`) |
 | `server/AI-agent/igourmate-dbf-import.md` | Kontrak import DBF Igourmate (endpoint, kolom, severity, commit) |
 | `server/AI-agent/todo-membership-server.md` | Task board backend membership |
@@ -525,7 +546,9 @@ Catatan:
 
 ---
 
-## 12. Import DBF Igourmate — SUDAH DIIMPLEMENTASI
+## 12. Import DBF Igourmate & Sync EpixPOS — SUDAH DIIMPLEMENTASI
+
+### 12.1 Import DBF Igourmate
 
 Implementasi: `src/modules/import/igourmete-dbf.parser.js` + `igourmete.service.js`, route `src/routes/admin/admin.igourmete-imports.routes.js` (di-mount di `/api/admin/imports`), UI `admin/src/app/features/igourmete/*`.
 
@@ -534,6 +557,27 @@ Implementasi: `src/modules/import/igourmete-dbf.parser.js` + `igourmete.service.
 - Commit menulis ke tabel `transaction` dengan `syncType = 'dbf_igourmate'`, **tidak** membuat baris `points`.
 - Commit juga membuat baris `members` untuk setiap kode `member` yang belum ada (`id`/`phone`/`email`/`name` = kode, `verified = 0`, `activated = 0`); kode yang sudah ada dilewati tanpa update. Karena `id` dikirim eksplisit dari DBF, jalur ini **tidak** memakai `helpers/memberId.js`.
 - Detail kolom & aturan validasi: lihat `server/AI-agent/igourmate-dbf-import.md` (dokumen acuan, jangan diduplikasi di sini).
+
+### 12.2 Push Check EpixPOS (epicExport → staging → commit)
+
+Implementasi: `src/middleware/authSyncKey.js`, `src/modules/sync/epicpos.helpers.js` + `epicpos.service.js`, `src/controllers/v1/posChecks.controller.js`, `src/controllers/admin/admin.epicpos-sync.controller.js`, route `src/routes/admin/admin.epicpos-sync.routes.js` (mount `/api/admin/imports/epicpos`), DDL `AI-agent/epicpos-sync-staging.sql`.
+
+- Pengirim: app **epicExport** (`c:\nodejs\membership\epicExport`) membaca `OP_MonthlyCheck` di SQL Server lalu `POST /api/v1/pos/checks` dengan header `x-api-key` (`SYNC_API_KEY`). Arah push dipilih karena POS di belakang NAT.
+- `bill` = `OUTLET.YYYYMMDD.CHECKID` (prefix outlet) supaya tidak bentrok antar outlet pada `transaction.bill` UNIQUE.
+- Staging dengan severity per baris: `OK`, `WARNING` (member tidak dikenal / bill duplikat di payload), `ERROR` (bill kosong, `totalAmount`/`billDate` tidak valid). `ERROR` memblokir commit.
+- Commit (admin) `INSERT ... ON DUPLICATE KEY UPDATE` ke `transaction` dengan `syncType = 'EpixPOS'`, `merchantId = 0` (atau `EPICPOS_MERCHANT_MAP`), **tanpa** menulis `points`.
+- Kontrak lengkap (payload, balasan, endpoint admin, env, keputusan): `server/AI-agent/epicpos-sync.md`.
+
+### 12.3 Push Member EpixPOS (epicExport → `members`, tanpa staging)
+
+Implementasi: `src/middleware/authSyncKey.js`, `src/modules/sync/epicpos-members.service.js`, `src/controllers/admin/admin.epicpos-members.controller.js`, route `src/routes/admin/admin.epicpos-members.routes.js` (mount `/api/admin/sync/epicPos/members`), pengirim `epicExport/src/services/memberSync.service.js` + CLI `epicExport/member.js`.
+
+- `POST /api/admin/sync/epicPos/members` (header `x-api-key`, maks 500 baris/request) **langsung INSERT** ke `members`; tidak ada staging dan tidak ada commit admin.
+- Idempotent: member dengan `id` yang sudah ada dilewati (`existing`), tidak di-update.
+- `phone`/`email` kosong diisi `id` (kolom UNIQUE NOT NULL); bentrok dengan member lain → `conflicted`, bukan error 500. `birthdate` kosong/tidak valid → `1990-01-01`.
+- `password_hash` = bcrypt dari 32 hex acak (dibuang); member hasil sync harus reset password untuk bisa login.
+- Kontrak lengkap: `server/AI-agent/epicpos-member-sync.md`. Smoke test: `node scripts/test-epicpos-members-http.js`.
+
 
 ---
 
@@ -544,7 +588,7 @@ Sudah jalan:
 - Point masuk legacy + POS V1, redeem point legacy + POS V1, redeem voucher (member & POS).
 - Tier list/progress/upgrade, promo & voucher read (membership), CRUD voucher/promo/user (admin).
 - Ledger admin: members, redemptions, tiers, transactions, points.
-- Upload gambar, report EJS (4 report), import DBF Igourmate (staging + commit).
+- Upload gambar, report EJS (4 report), import DBF Igourmate (staging + commit), sync check EpixPOS (push `x-api-key` + staging + commit).
 - Socket notification (`point:in`, `redeem:success`, `redeem:failed`).
 
 Belum / perlu perhatian:
@@ -553,7 +597,7 @@ Belum / perlu perhatian:
 3. **`initDatabase()` tidak dipanggil** → schema harus disiapkan manual dari `table.sql`.
 4. **`users-logs` report** join ke `members` (lihat bagian 11).
 5. **Import DBF** hanya menulis `transaction`, tidak membuat `points` — kalau butuh akumulasi point dari data historis, itu pekerjaan terpisah. Skema sudah siap (`points.memberId` kini `VARCHAR(50)`), jadi tinggal keputusan bisnis.
-6. **Tidak ada test otomatis** (unit/e2e). Smoke test manual: `server/scripts/test-igourmete-import*.js` dan `server/scripts/test-member-id.js`.
+6. **Tidak ada test otomatis** (unit/e2e). Smoke test manual: `server/scripts/test-igourmete-import*.js`, `server/scripts/test-epicpos-sync-http.js`, `server/scripts/test-member-id.js`, dan `epicExport/scripts/test-push-check.js`.
 7. **`src/routes/index.js` tidak dipakai** `server.js` (mount langsung per-router). Jangan bingung kalau isinya cuma health.
 8. **Migrasi manual terakhir (2026-11-26):** `points.memberId` dan `members_logs.userId` diubah ke `VARCHAR(50)`. Environment lain (staging/prod) wajib menjalankan ALTER ini bersamaan dengan deploy kode terbaru, karena `members.id` sudah `VARCHAR`:
 
@@ -598,6 +642,14 @@ npm start
 
 ## 15. Changelog Dokumen
 
+- **2026-11-30** — Sinkronisasi check EpixPOS (push epicExport → staging → commit):
+  - Endpoint baru `POST /api/v1/pos/checks` (auth `x-api-key` vs `SYNC_API_KEY`) untuk bulk push maks 500 baris; data masuk staging `epicpos_sync_batch` + `epicpos_check_daily`, **tidak** langsung ke `transaction`.
+  - Endpoint admin baru `/api/admin/imports/epicpos` (list/detail/rows/commit/delete); commit = upsert ke `transaction` dengan `syncType = 'EpixPOS'` tanpa menulis `points`.
+  - DDL staging baru `AI-agent/epicpos-sync-staging.sql` + runner `scripts/apply-epicpos-staging.js` (idempoten, sudah dijalankan di DB dev).
+  - `bill` memakai prefix outlet (`OUTLET.YYYYMMDD.CHECKID`) agar tidak bentrok antar outlet pada `transaction.bill` UNIQUE; `memberId` dikirim apa adanya dan menjadi `WARNING` bila belum terdaftar.
+  - Sisi epicExport: `src/config/sync.js`, `src/services/membershipSync.service.js`, `scripts/push-check.js`, endpoint `POST /api/:db/check/push`, dan `listForSync()` yang memformat tanggal di SQL Server agar jam POS tidak bergeser.
+  - Smoke test baru `server/scripts/test-epicpos-sync-http.js` (21 assertion) & `epicExport/scripts/test-push-check.js` (12 assertion); end-to-end lokal terverifikasi (17 check tanggal 2026-11-25 → staging → commit → `transaction`).
+  - Kontrak lengkap: `server/AI-agent/epicpos-sync.md`.
 - **2026-11-26 (lanjutan)** — Sinkronisasi penuh `members.id` → `VARCHAR(50)`:
   - `points.memberId` & `members_logs.userId` di-ALTER ke `VARCHAR(50)`; sekarang semua kolom referensi id member seragam (`transaction`, `points`, `members_code`, `members_voucher`, `members_logs`). Diverifikasi lewat `information_schema`.
   - `members.id` bukan AUTO_INCREMENT lagi → helper baru `src/helpers/memberId.js` (`0000` + tahun + 12 digit, `MAX+1`, retry saat `ER_DUP_ENTRY`) dipakai di `auth.service.register`, `point.service` (auto-create by phone), dan `redeem.service` (auto-create by phone). `insertId` tidak dipakai lagi untuk member.

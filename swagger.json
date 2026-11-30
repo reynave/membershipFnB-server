@@ -25,13 +25,28 @@
   "basePath": "/",
   "tags": [
     {
-      "name": "V1 POS",
-      "description": "Endpoint POS v1 tanpa JWT (sementara)"
-    }
-    ,
+      "name": "Membership",
+      "description": "Endpoint health check dan informasi umum Membership"
+    },
+    {
+      "name": "Authentication",
+      "description": "Endpoint registrasi dan login member"
+    },
     {
       "name": "Points",
-      "description": "Endpoint pencatatan transaksi point dari POS ke Membership"
+      "description": "Endpoint manajemen point transaksi dan balance"
+    },
+    {
+      "name": "Redeem",
+      "description": "Endpoint redeem point dari POS merchant"
+    },
+    {
+      "name": "V1 POS",
+      "description": "Endpoint POS v1 tanpa JWT (sementara)"
+    },
+    {
+      "name": "Imports",
+      "description": "Endpoint admin untuk review & commit data staging (DBF iGourmate, sync check EpixPOS)"
     }
   ],
   "schemes": [
@@ -45,61 +60,172 @@
       "name": "Authorization",
       "in": "header",
       "description": "JWT token dari endpoint login"
+    },
+    "SyncApiKey": {
+      "type": "apiKey",
+      "name": "x-api-key",
+      "in": "header",
+      "description": "API key server-to-server (SYNC_API_KEY) untuk push check EpixPOS dari epicExport"
     }
   },
   "paths": {
-    "/api/health": {
-      "get": {
-         "tags": [
-          "TEST"
+    "/api/membership/redeem/redeem": {
+      "post": {
+        "tags": [
+          "Redeem"
         ],
-        "description": "",
+        "summary": "Redeem member point from POS",
+        "description": "Memproses redeem point berdasarkan redeemCode dari app membership dan token dari sistem POS merchant.",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Merchant token dari tabel users_token",
+            "example": "tokensimpan.database"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "redeemCode",
+                  "amount",
+                  "transactionId"
+                ],
+                "properties": {
+                  "redeemCode": {
+                    "type": "string",
+                    "example": "BLUE-CODE-100"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "example": 50000
+                  },
+                  "transactionId": {
+                    "type": "string",
+                    "example": "POS-TRX-001"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "default": {
-            "description": ""
+          "200": {
+            "description": "Redeem berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Point redeemed successfully"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "point": {
+                          "type": "number",
+                          "example": 50000
+                        },
+                        "approvalCode": {
+                          "type": "string",
+                          "example": "57ADD8B9879304AE5A7BE858A94D28DB"
+                        },
+                        "status": {
+                          "type": "string",
+                          "example": "success"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation business gagal (insufficient balance/member tidak aktif)"
+          },
+          "401": {
+            "description": "Token merchant tidak valid"
+          },
+          "404": {
+            "description": "Redeem code/member tidak ditemukan"
+          },
+          "410": {
+            "description": "Redeem code expired atau sudah digunakan"
+          },
+          "422": {
+            "description": "Validation request body gagal"
           }
         }
       }
     },
-  
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Membership"
+        ],
+        "summary": "Health check",
+        "description": "Cek status server Membership API.",
+        "responses": {
+          "200": {
+            "description": "Server is healthy"
+          }
+        }
+      }
+    },
     "/api/v1/pos/members/balance": {
       "get": {
         "tags": [
           "V1 POS"
         ],
-        "summary": "Check member balance for POS",
-        "description": "Contoh: GET /api/v1/pos/members/balance?id=1 (gunakan salah satu: id atau phone)",
+        "summary": "Check member balance for POS (no JWT)",
+        "description": "Cek balance member untuk POS v1 tanpa JWT token. Wajib kirim salah satu query: id, phone, atau email.",
         "parameters": [
-          {
-            "name": "Authorization",
-            "in": "header",
-            "required": true,
-            "type": "string",
-            "description": "Bearer token. Format: Bearer YOUR_TOKEN_HERE"
-          },
           {
             "name": "id",
             "in": "query",
             "required": false,
             "type": "string",
-            "description": "Member identifier (memberId). Gunakan salah satu antara `id` atau `phone`. Contoh: id=1"
+            "description": "Member ID. Gunakan salah satu dari id/phone/email.",
+            "example": "1"
           },
           {
             "name": "phone",
             "in": "query",
             "required": false,
             "type": "string",
-            "description": "Phone number member. Gunakan salah satu antara `id` atau `phone`. Contoh: phone=08123456789"
-          }
-        ],
-        "security": [
+            "description": "Nomor phone member. Gunakan salah satu dari id/phone/email.",
+            "example": "081234567890"
+          },
           {
-            "BearerAuth": []
+            "name": "email",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "Email member. Gunakan salah satu dari id/phone/email.",
+            "example": "member@example.com"
           }
         ],
         "responses": {
           "200": {
             "description": "Balance member berhasil diambil"
+          },
+          "404": {
+            "description": "Member tidak ditemukan atau tidak aktif"
           },
           "422": {
             "description": "Query id/phone/email tidak valid"
@@ -112,34 +238,40 @@
         "tags": [
           "V1 POS"
         ],
+        "summary": "Check member history today for POS (no JWT)",
+        "description": "Cek history point member per hari ini untuk POS v1 tanpa JWT token. Wajib kirim salah satu query: id, phone, atau email.",
         "parameters": [
-          {
-            "name": "Authorization",
-            "in": "header",
-            "required": true,
-            "type": "string",
-            "description": "Bearer token. Format: Bearer YOUR_TOKEN_HERE"
-          },
           {
             "name": "id",
             "in": "query",
             "required": false,
             "type": "string",
-            "description": "Member identifier (memberId). Gunakan salah satu antara `id` atau `phone`. Contoh: id=1"
+            "description": "Member ID. Gunakan salah satu dari id/phone/email.",
+            "example": "1"
           },
           {
             "name": "phone",
             "in": "query",
             "required": false,
             "type": "string",
-            "description": "Phone number member. Gunakan salah satu antara `id` atau `phone`. Contoh: phone=08123456789"
+            "description": "Nomor phone member. Gunakan salah satu dari id/phone/email.",
+            "example": "081234567890"
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "Email member. Gunakan salah satu dari id/phone/email.",
+            "example": "member@example.com"
           }
         ],
-        "summary": "Check member history today for POS",
-        "description": "Contoh: GET /api/v1/pos/members/history/today?id=1",
         "responses": {
           "200": {
             "description": "History point hari ini berhasil diambil"
+          },
+          "404": {
+            "description": "Member tidak ditemukan atau tidak aktif"
           },
           "422": {
             "description": "Query id/phone/email tidak valid"
@@ -152,148 +284,89 @@
         "tags": [
           "V1 POS"
         ],
-        "summary": "Post point in for POS",
-        "description": "Catat transaksi POS dan tambahkan point ke member. Semua data dikirim via request body. Gunakan salah satu identifier member: id, phone, atau email. Jika kirim phone dan member belum terdaftar/inactive, sistem akan auto-create member baru dengan activated=0 dan email random agar history point langsung tercatat. POS user ID dapat dikirim via body (userId) atau header (x-pos-user-id). Contoh: POST /api/v1/pos/points/in",
-        "consumes": ["application/json"],
-        "produces": ["application/json"],
+        "summary": "Post point in for POS (no JWT)",
+        "description": "Post point masuk dari POS v1 tanpa JWT token. Member dicari dari query id/phone/email, dan user POS bisa dikirim via x-pos-user-id atau userId.",
         "parameters": [
           {
-            "name": "Authorization",
-            "in": "header",
-            "required": true,
+            "name": "id",
+            "in": "query",
+            "required": false,
             "type": "string",
-            "description": "Bearer token. Format: Bearer YOUR_TOKEN_HERE"
+            "description": "Member ID. Gunakan salah satu dari id/phone/email.",
+            "example": "1"
           },
           {
-            "in": "body",
-            "name": "body",
-            "required": true,
-            "schema": {
-              "type": "object",
-              "required": ["bill", "totalAmount", "billDate"],
-              "properties": {
-                "id": {
-                  "type": "integer",
-                  "description": "ID member (gunakan salah satu: id, phone, atau email)",
-                  "example": 1
-                },
-                "phone": {
-                  "type": "string",
-                  "description": "Nomor telepon member (gunakan salah satu: id, phone, atau email). Jika belum ada member aktif, akan dibuat member baru otomatis",
-                  "example": "08123456789"
-                },
-                "email": {
-                  "type": "string",
-                  "description": "Email member (gunakan salah satu: id, phone, atau email)",
-                  "example": "member@example.com"
-                },
-                "bill": {
-                  "type": "string",
-                  "maxLength": 50,
-                  "description": "Nomor atau kode bill transaksi (unik per transaksi)",
-                  "example": "INV-2026-0001"
-                },
-                "totalAmount": {
-                  "type": "number",
-                  "description": "Total nilai transaksi (harus lebih dari 0)",
-                  "example": 150000
-                },
-                "billDate": {
-                  "type": "string",
-                  "description": "Tanggal dan waktu transaksi. Format: YYYY-MM-DD HH:mm:ss atau ISO 8601",
-                  "example": "2026-04-20 14:30:00"
-                },
-                "note": {
-                  "type": "string",
-                  "maxLength": 250,
-                  "description": "Catatan tambahan (opsional)",
-                  "example": "Pembelian meja makan"
-                },
-                "userId": {
-                  "type": "string",
-                  "description": "POS user ID (opsional, alternatif dari header x-pos-user-id)",
-                  "example": "1"
-                }
-              }
-            }
+            "name": "phone",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "Nomor phone member. Gunakan salah satu dari id/phone/email.",
+            "example": "081234567890"
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "Email member. Gunakan salah satu dari id/phone/email.",
+            "example": "member@example.com"
+          },
+          {
+            "name": "x-pos-user-id",
+            "in": "header",
+            "required": false,
+            "type": "string",
+            "description": "Optional userId POS di header. Jika tidak ada, bisa kirim userId di body/query.",
+            "example": "1"
           }
         ],
         "responses": {
           "201": {
-            "description": "Point in berhasil dibuat",
-            "schema": {
-              "type": "object",
-              "properties": {
-                "success": { "type": "boolean", "example": true },
-                "message": { "type": "string", "example": "Membership point transaction created" },
-                "data": {
-                  "type": "object",
-                  "properties": {
-                    "transactionId": { "type": "integer", "example": 42 },
-                    "merchantId": { "type": "integer", "example": 1 },
-                    "member": {
-                      "type": "object",
-                      "properties": {
-                        "id": { "type": "integer", "example": 1 },
-                        "name": { "type": "string", "example": "Budi Santoso" },
-                        "email": { "type": "string", "example": "budi@example.com" },
-                        "phone": { "type": "string", "example": "08123456789" },
-                        "tierId": { "type": "integer", "example": 2 }
-                      }
-                    },
-                    "tier": {
-                      "type": "object",
-                      "properties": {
-                        "id": { "type": "integer", "example": 2 },
-                        "name": { "type": "string", "example": "Gold" },
-                        "percentOfCashBack": { "type": "number", "example": 5 },
-                        "accumulationAmount": { "type": "number", "example": 0 }
-                      }
-                    },
-                    "transaction": {
-                      "type": "object",
-                      "properties": {
-                        "bill": { "type": "string", "example": "INV-2026-0001" },
-                        "totalAmount": { "type": "number", "example": 150000 },
-                        "billDate": { "type": "string", "example": "2026-04-20 14:30:00" },
-                        "note": { "type": "string", "example": "Pembelian meja makan" },
-                        "syncType": { "type": "string", "example": "api" }
-                      }
-                    },
-                    "points": {
-                      "type": "object",
-                      "properties": {
-                        "pointIn": { "type": "integer", "example": 7500 },
-                        "pointOut": { "type": "integer", "example": 0 }
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            "description": "Point in berhasil dibuat"
+          },
+          "401": {
+            "description": "POS user tidak terhubung ke merchant token"
           },
           "404": {
             "description": "Member atau tier tidak ditemukan"
           },
           "422": {
-            "description": "Validasi request gagal",
+            "description": "Validasi request gagal"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/redeem-voucher": {
+      "post": {
+        "tags": [
+          "V1 POS"
+        ],
+        "summary": "Redeem member voucher for POS",
+        "description": "Menandai voucher milik member sebagai terpakai berdasarkan barcode.",
+        "parameters": [
+          {
+            "name": "barcode",
+            "in": "body",
+            "required": true,
             "schema": {
-              "type": "object",
-              "properties": {
-                "success": { "type": "boolean", "example": false },
-                "message": { "type": "string", "example": "Validation failed" },
-                "errors": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "field": { "type": "string", "example": "bill" },
-                      "message": { "type": "string", "example": "bill is required" }
-                    }
-                  }
-                }
-              }
-            }
+              "type": "string"
+            },
+            "description": "Barcode voucher member.",
+            "example": "V-1-M-00002026000000000001-abc123"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Voucher berhasil digunakan"
+          },
+          "404": {
+            "description": "Voucher tidak ditemukan"
+          },
+          "409": {
+            "description": "Voucher sudah digunakan"
+          },
+          "422": {
+            "description": "Validasi request gagal"
           }
         }
       }
@@ -303,177 +376,498 @@
         "tags": [
           "V1 POS"
         ],
-        "summary": "Redeem point for POS",
-        "description": "Redeem point untuk POS V1 tanpa redeemCode. Semua data POST dikirim via body object. Gunakan salah satu identifier member: id, phone, atau email. Jika kirim phone dan member belum terdaftar/inactive, sistem auto-create member baru dengan activated=0. Endpoint ini hanya memakai 1 field amount (sebagai nilai bill), lalu point redeem dihitung otomatis: maxPercentOfBill% x amount sesuai tier member. POS user ID dapat dikirim via body (userId) atau header (x-pos-user-id). Contoh: POST /api/v1/pos/redeem",
-        "consumes": ["application/json"],
-        "produces": ["application/json"],
+        "summary": "Redeem point for POS (no JWT)",
+        "description": "Redeem point dari POS v1 tanpa JWT token. userId POS bisa dikirim via x-pos-user-id atau userId di body/query.",
         "parameters": [
           {
-            "name": "Authorization",
+            "name": "x-pos-user-id",
             "in": "header",
-            "required": true,
+            "required": false,
             "type": "string",
-            "description": "Bearer token. Format: Bearer YOUR_TOKEN_HERE"
-          },
-          {
-            "in": "body",
-            "name": "body",
-            "required": true,
-            "schema": {
-              "type": "object",
-              "required": ["amount", "transactionId"],
-              "properties": {
-                "id": {
-                  "type": "integer",
-                  "description": "ID member (gunakan salah satu: id, phone, atau email)",
-                  "example": 1
-                },
-                "phone": {
-                  "type": "string",
-                  "maxLength": 50,
-                  "description": "Nomor phone member (gunakan salah satu: id, phone, atau email). Jika belum ada member aktif, akan dibuat member baru otomatis",
-                  "example": "08123456789"
-                },
-                "email": {
-                  "type": "string",
-                  "description": "Email member (gunakan salah satu: id, phone, atau email)",
-                  "example": "member@example.com"
-                },
-                "amount": {
-                  "type": "number",
-                  "description": "Nilai bill transaksi. Point redeem dihitung otomatis dari maxPercentOfBill% x amount",
-                  "example": 5000
-                },
-                "transactionId": {
-                  "type": "string",
-                  "maxLength": 50,
-                  "description": "ID atau nomor transaksi POS yang terkait dengan redeem ini (unik)",
-                  "example": "TRX-2026-0099"
-                },
-                "userId": {
-                  "type": "string",
-                  "description": "POS user ID (opsional, alternatif dari header x-pos-user-id)",
-                  "example": "1"
-                }
-              }
-            }
+            "description": "Optional userId POS di header. Jika tidak ada, bisa kirim userId di body/query.",
+            "example": "1"
           }
         ],
         "responses": {
           "200": {
-            "description": "Redeem berhasil",
-            "schema": {
-              "type": "object",
-              "properties": {
-                "success": { "type": "boolean", "example": true },
-                "message": { "type": "string", "example": "Point redeemed successfully" },
-                "data": {
-                  "type": "object",
-                  "properties": {
-                    "point": { "type": "integer", "description": "Jumlah point yang berhasil diredeem", "example": 5000 },
-                    "approvalCode": { "type": "string", "description": "Kode approval unik sebagai bukti redeem berhasil", "example": "A3F8C1D2E4B5F6A7C8D9E0F1A2B3C4D5" },
-                    "status": { "type": "string", "example": "success" },
-                    "maxPercentOfBill": { "type": "number", "example": 15 },
-                    "maxAllowedPoint": { "type": "number", "example": 15000 },
-                    "totalAmount": { "type": "number", "example": 5000 }
-                  }
-                }
-              }
-            }
+            "description": "Redeem berhasil"
           },
           "400": {
-            "description": "Saldo point tidak mencukupi atau bill amount tidak memenuhi batas redeem maxPercentOfBill"
+            "description": "Insufficient balance atau member tidak aktif"
+          },
+          "401": {
+            "description": "POS user tidak terhubung ke merchant token"
           },
           "404": {
-            "description": "Member atau tier tidak ditemukan"
+            "description": "Redeem code/member tidak ditemukan"
+          },
+          "410": {
+            "description": "Redeem code sudah digunakan atau expired"
           },
           "422": {
-            "description": "Validasi request gagal",
+            "description": "Validasi request gagal"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/checks": {
+      "post": {
+        "tags": [
+          "V1 POS"
+        ],
+        "summary": "Push bulk check EpixPOS ke staging",
+        "description": "Dipakai epicExport (server-to-server) untuk mengirim check OP_MonthlyCheck ke tabel staging epicpos_sync_batch + epicpos_check_daily. Tidak menulis ke transaction; commit dilakukan admin. Maksimal 500 baris per request.",
+        "security": [
+          {
+            "SyncApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "required": true,
             "schema": {
-              "type": "object",
-              "properties": {
-                "success": { "type": "boolean", "example": false },
-                "message": { "type": "string", "example": "Validation failed" },
-                "errors": {
-                  "type": "array",
-                  "items": {
+              "type": "string"
+            },
+            "description": "Nilai SYNC_API_KEY di server/.env",
+            "example": "epicpos_xxxxxxxxxxxxxxxx"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "outletCode",
+                  "rows"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "example": "EpixPOS"
+                  },
+                  "outletCode": {
+                    "type": "string",
+                    "example": "GTL_GADING_SERPONG"
+                  },
+                  "actor": {
+                    "type": "string",
+                    "example": "epicExport:GTL_GADING_SERPONG"
+                  },
+                  "window": {
                     "type": "object",
                     "properties": {
-                      "field": { "type": "string", "example": "amount" },
-                      "message": { "type": "string", "example": "amount must be a number greater than 0" }
+                      "startDate": {
+                        "type": "string",
+                        "example": "2026-09-15"
+                      },
+                      "endDate": {
+                        "type": "string",
+                        "example": "2026-09-15"
+                      }
+                    }
+                  },
+                  "override": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "autoCommit": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "checkId": {
+                          "type": "string",
+                          "example": "10018"
+                        },
+                        "checkUid": {
+                          "type": "string",
+                          "example": "GTL_GADING_SERPONG:20260915:10018"
+                        },
+                        "bill": {
+                          "type": "string",
+                          "example": "GTL_GADING_SERPONG.20260915.10018"
+                        },
+                        "memberId": {
+                          "type": "string",
+                          "example": "00002024000000001498"
+                        },
+                        "totalAmount": {
+                          "type": "number",
+                          "example": 3480965
+                        },
+                        "billDate": {
+                          "type": "string",
+                          "example": "2026-09-15 19:27:45"
+                        },
+                        "note": {
+                          "type": "string",
+                          "example": "EpixPOS 3rd party"
+                        },
+                        "syncType": {
+                          "type": "string",
+                          "example": "EpixPOS"
+                        }
+                      }
                     }
                   }
                 }
               }
             }
           }
+        },
+        "responses": {
+          "201": {
+            "description": "Batch tersimpan sebagai STAGED (atau langsung COMMITTED bila autoCommit)"
+          },
+          "401": {
+            "description": "Header x-api-key tidak ada atau salah"
+          },
+          "409": {
+            "description": "Batch dengan bill identik sudah pernah dikirim (kirim override=true untuk memaksa)"
+          },
+          "422": {
+            "description": "Payload/outletCode tidak valid atau baris melebihi 500"
+          },
+          "503": {
+            "description": "SYNC_API_KEY belum dikonfigurasi di server"
+          }
         }
       }
-    }
-
-    ,"/api/v1/pos/redeem-voucher": {
-      "post": {
+    },
+    "/api/admin/imports/epicpos": {
+      "get": {
         "tags": [
-          "V1 POS"
+          "Imports"
         ],
-        "summary": "Redeem voucher by barcode for POS",
-        "description": "Redeem member voucher using barcode. Body contains `barcode`. Header usage sama seperti endpoint POS lainnya (Authorization).",
-        "consumes": ["application/json"],
-        "produces": ["application/json"],
+        "summary": "List batch staging sync EpixPOS",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
-            "name": "Authorization",
-            "in": "header",
-            "required": true,
-            "type": "string",
-            "description": "Bearer token. Format: Bearer YOUR_TOKEN_HERE"
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
           },
           {
-            "in": "body",
-            "name": "body",
-            "required": true,
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": "object",
-              "required": ["barcode"],
-              "properties": {
-                "barcode": {
-                  "type": "string",
-                  "description": "Voucher barcode",
-                  "example": "V-4-M-1-moqx4so3"
-                }
-              }
+              "type": "integer"
+            },
+            "example": 10
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "STAGED",
+                "COMMITTED",
+                "REJECTED"
+              ]
+            }
+          },
+          {
+            "name": "outletCode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "GTL_GADING_SERPONG"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Voucher redeemed successfully",
+            "description": "Daftar batch + pagination"
+          },
+          "401": {
+            "description": "JWT admin tidak valid"
+          },
+          "422": {
+            "description": "status tidak dikenal"
+          }
+        }
+      }
+    },
+    "/api/admin/imports/epicpos/{batchId}": {
+      "get": {
+        "tags": [
+          "Imports"
+        ],
+        "summary": "Detail batch staging sync EpixPOS",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 12
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detail batch + canCommit + commitResult"
+          },
+          "401": {
+            "description": "JWT admin tidak valid"
+          },
+          "404": {
+            "description": "Batch tidak ditemukan"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Imports"
+        ],
+        "summary": "Hapus batch staging EpixPOS (hanya STAGED)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 12
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Batch dan baris staging dihapus"
+          },
+          "401": {
+            "description": "JWT admin tidak valid"
+          },
+          "404": {
+            "description": "Batch tidak ditemukan"
+          },
+          "409": {
+            "description": "Batch sudah COMMITTED sehingga tidak bisa dihapus"
+          }
+        }
+      }
+    },
+    "/api/admin/imports/epicpos/{batchId}/rows": {
+      "get": {
+        "tags": [
+          "Imports"
+        ],
+        "summary": "Baris staging sync EpixPOS",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 12
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 50
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OK",
+                "WARNING",
+                "ERROR"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Baris staging + pagination"
+          },
+          "401": {
+            "description": "JWT admin tidak valid"
+          },
+          "404": {
+            "description": "Batch tidak ditemukan"
+          }
+        }
+      }
+    },
+    "/api/admin/imports/epicpos/{batchId}/commit": {
+      "post": {
+        "tags": [
+          "Imports"
+        ],
+        "summary": "Commit batch staging EpixPOS ke transaction",
+        "description": "Upsert baris staging valid ke tabel transaction (syncType = EpixPOS, tanpa menulis points). Batch harus STAGED dan tidak punya baris ERROR.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "example": 12
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Batch committed + rekap inserted/updated/skipped"
+          },
+          "401": {
+            "description": "JWT admin tidak valid"
+          },
+          "404": {
+            "description": "Batch tidak ditemukan"
+          },
+          "409": {
+            "description": "Batch bukan STAGED atau masih punya baris ERROR"
+          }
+        }
+      }
+    },
+    "/api/membership/points/balance": {
+      "get": {
+        "tags": [
+          "Points"
+        ],
+        "summary": "Get member point balance",
+        "description": "Mengambil total point masuk, point keluar, dan saldo point member. Endpoint ini memerlukan JWT token pada header Authorization.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "description": "ID member. Jika tidak diisi, API akan memakai id dari JWT token.",
+            "example": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Balance point berhasil diambil",
             "schema": {
               "type": "object",
               "properties": {
-                "success": { "type": "boolean", "example": true },
-                "message": { "type": "string", "example": "Voucher redeemed successfully" },
+                "success": {
+                  "type": "boolean",
+                  "example": true
+                },
+                "message": {
+                  "type": "string",
+                  "example": "Total points fetched"
+                },
                 "data": {
                   "type": "object",
                   "properties": {
-                    "id": { "type": "integer", "example": 123 },
-                    "voucherId": { "type": "integer", "example": 4 },
-                    "memberId": { "type": "integer", "example": 1 },
-                    "barcode": { "type": "string", "example": "V-4-M-1-moqx4so3" },
-                    "usedDate": { "type": "string", "example": "2026-05-05 12:00:00" },
-                    "usedMarchantId": { "type": "integer", "example": 2 }
+                    "memberId": {
+                      "type": "string",
+                      "example": "1"
+                    },
+                    "totalPointIn": {
+                      "type": "number",
+                      "example": 120
+                    },
+                    "totalPointOut": {
+                      "type": "number",
+                      "example": 40
+                    },
+                    "balancePoint": {
+                      "type": "number",
+                      "example": 80
+                    }
                   }
                 }
               }
             }
           },
-          "404": { "description": "Voucher not found" },
-          "409": { "description": "Voucher already used" },
-          "422": { "description": "Validation failed (barcode required)" }
+          "401": {
+            "description": "JWT token tidak valid atau tidak ada"
+          },
+          "422": {
+            "description": "Parameter member id tidak valid atau tidak tersedia"
+          }
         }
       }
     }
-
-    
   }
 }
