@@ -182,7 +182,49 @@
         "description": "Cek status server Membership API.",
         "responses": {
           "200": {
-            "description": "Server is healthy"
+            "description": "Server is healthy",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "success": {
+                  "type": "boolean",
+                  "example": true
+                },
+                "message": {
+                  "type": "string",
+                  "example": "Server is healthy"
+                },
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string",
+                      "example": "1.0.0"
+                    },
+                    "env": {
+                      "type": "string",
+                      "example": "production"
+                    },
+                    "node": {
+                      "type": "string",
+                      "example": "v18.19.0"
+                    },
+                    "startedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "uptime": {
+                      "type": "number",
+                      "example": 1234.56
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

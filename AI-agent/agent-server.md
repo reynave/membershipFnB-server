@@ -27,9 +27,9 @@ Catatan penting: **`members` = customer/member**, **`users` = staff/admin**. Dua
 - **Server**: port `3200` di development (dari `server/.env` → `PORT`). Kalau `PORT` tidak diset, kode fallback ke `3000`.
 - **Member App (Angular)**: port `4311` (`user/angular.json` → `serve.options.port`).
 - **Admin App (Angular)**: port `4310` (`admin/angular.json` → `serve.options.port`).
-- **Database**: MariaDB lokal, nama database `membership` (`DB_NAME=membership`), pool `mysql2` dengan `connectionLimit: 10`.
+- **Database**: MariaDB lokal 10.4.x, nama database `membership` (`DB_NAME=membership`), pool `mysql2` dengan `connectionLimit: 10`. **Server production memakai MySQL 8.0.33** — lebih ketat soal prepared statement (`ER_WRONG_ARGUMENTS` 1210 untuk jumlah param yang tidak cocok atau `LIMIT ?` yang di-bind), jadi query yang "lolos" di lokal belum tentu lolos di production.
 - **Swagger docs**: `http://localhost:3200/api-docs` (generate ulang: `npm run swagger` di folder `server/`).
-- **Health check**: `GET /api/health`; root `GET /` → `{ success: true, message: 'Membership API is running' }`.
+- **Health check**: `GET /api/health` → `{ success, message, data: { version, env, node, startedAt, uptime, timestamp } }`; `version`/`startedAt` dipakai untuk memastikan proses production benar-benar sudah di-restart setelah deploy. Root `GET /` → `{ success: true, message: 'Membership API is running' }`.
 - **Node.js**: `>= 24` (`server/package.json` → `engines.node`).
 - **Timezone**: backend menyimpan datetime apa adanya dari POS; frontend menampilkan dalam +7 (WIB).
 
@@ -38,7 +38,7 @@ Catatan penting: **`members` = customer/member**, **`users` = staff/admin**. Dua
 | Key | Fungsi |
 |---|---|
 | `PORT` | Port server (`3200` di dev) |
-| `NODE_ENV` | `development` / `production` (production mematikan log error detail) |
+| `NODE_ENV` | `development` / `production`. Di production stack trace tidak dicetak, tapi `errorHandler` tetap menulis satu baris `[Error] METHOD URL -> status: message` + `[Error][DB]` (code/errno/sqlState/sqlMessage/sql) agar `pm2 logs` tetap bisa dipakai diagnosa |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME` | Koneksi MariaDB (port fallback `3306`) |
 | `JWT_SECRET`, `JWT_EXPIRES_IN` | JWT member & admin (`360d` di dev) |
 | `BCRYPT_SALT_ROUNDS` | Salt bcrypt (`4` di dev) |
@@ -56,7 +56,7 @@ Catatan penting: **`members` = customer/member**, **`users` = staff/admin**. Dua
 src/
 	server.js                  # Entry point Express + Socket.IO + Swagger (mount /api/health, /api/admin, /api/membership, /api/v1/pos)
 	config/
-		db.js                    # Pool mysql2: getPool(), query(), initDatabase()
+		db.js                    # Pool mysql2: getPool(), query(), initDatabase() (+ retry text protocol saat ER_WRONG_ARGUMENTS 1210)
 		loadEnv.js               # Load .env
 	controllers/
 		v1/pos.controller.js     # Controller POS V1
@@ -123,7 +123,7 @@ src/
 	sockets/index.js           # Socket.IO handler (member:join, ping/pong)
 	reports/templates/         # EJS: members-report, transactions-daily-report, members-logs, users-logs
 public/upload/               # Upload gambar (disajikan sebagai /public/upload/<file>)
-scripts/                     # Smoke test manual: igourmete, EpixPOS sync, ID member, apply-epicpos-staging
+scripts/                     # Smoke test manual: igourmete, EpixPOS sync (+ commit upsert), ID member, apply-epicpos-staging, check-stmt-arguments
 AI-agent/                    # Dokumen onboarding & task board (lihat bagian 10)
 ARCHIVED/                    # Stack import CSV lama (member-sales) — tidak dipakai
 swagger.json                 # Kontrak API (generate: npm run swagger)
@@ -467,7 +467,8 @@ Catatan:
 
 1. **Query parameterized.** Selalu pakai placeholder `?` lewat `connection.execute(sql, params)` atau helper `query()`. Dilarang menyisipkan nilai dari user langsung ke string SQL.
 2. **Identifier tabel/kolom dinamis** (mis. `field` pada lookup member) hanya boleh berasal dari whitelist internal, bukan dari input.
-3. **`LIMIT`/`OFFSET`** di endpoint list/report diinterpolasi setelah divalidasi `Number.parseInt` dan dibatasi (`MAX_LIMIT = 200`). Ikuti pola yang sudah ada di `admin.*.controller.js`.
+3. **`LIMIT`/`OFFSET`** di endpoint list/report diinterpolasi setelah divalidasi `Number.parseInt` dan dibatasi (`MAX_LIMIT = 200`). Ikuti pola yang sudah ada di `admin.*.controller.js`. **Jangan** memakai `LIMIT ? OFFSET ?`: di production binding parameter prepared statement bisa ditolak server dengan `ER_WRONG_ARGUMENTS` 1210 — `"Incorrect arguments to mysqld_stmt_execute"`. Helper `limitClause(pageSize, offset)` di `modules/sync/epicpos.service.js` bisa dipakai sebagai contoh (memaksa `Math.trunc` + fallback).
+3.1. **Query harus portabel MySQL 8.0.33 ↔ MariaDB 10.4.** Jangan memakai `VALUES(col)` di `ON DUPLICATE KEY UPDATE` (deprecated sejak MySQL 8.0.20) dan jangan memakai row alias `AS new` (belum ada di MariaDB 10.4). Pola yang dipakai codebase: SQL upsert jadi konstanta (`TRANSACTION_UPSERT_SQL`) + builder params yang mengirim ulang nilai untuk klausa UPDATE, lalu dijaga `assertPlaceholderCount(sql, params)` dari `config/db.js`. Status insert vs update jangan disimpulkan dari `affectedRows` (MySQL 8: `0` = tidak berubah, MariaDB: `1`) — pakai pre-check `SELECT bill FROM transaction WHERE bill IN (...)` seperti `fetchExistingBills()`.
 4. **Filter point wajib.** Semua perhitungan saldo/history memakai `archived = 0` (dan `presence = 1` untuk master data). Saldo = `SUM(pointIn) - SUM(pointOut)`.
 5. **Transaksi DB.** Setiap operasi yang menulis lebih dari satu tabel (`transaction` + `points`, `members_voucher` + `points`) wajib `beginTransaction()` / `commit()` / `rollback()` dan `finally { connection.release() }`.
 6. **Error handling.** Service melempar `createHttpError(message, statusCode)` (helper lokal di `point.service.js` & `redeem.service.js`) lalu `errorHandler` mengubahnya jadi `{ success: false, message }` dengan status yang sama. Validasi request memakai `fail(res, message, 422, errors)`.
@@ -598,7 +599,7 @@ Belum / perlu perhatian:
 3. **`initDatabase()` tidak dipanggil** → schema harus disiapkan manual dari `table.sql`.
 4. **`users-logs` report** join ke `members` (lihat bagian 11).
 5. **Import DBF** hanya menulis `transaction`, tidak membuat `points` — kalau butuh akumulasi point dari data historis, itu pekerjaan terpisah. Skema sudah siap (`points.memberId` kini `VARCHAR(50)`), jadi tinggal keputusan bisnis.
-6. **Tidak ada test otomatis** (unit/e2e). Smoke test manual: `server/scripts/test-igourmete-import*.js`, `server/scripts/test-epicpos-sync-http.js`, `server/scripts/test-member-id.js`, dan `epicExport/scripts/test-push-check.js`.
+6. **Tidak ada test otomatis** (unit/e2e). Smoke test manual: `server/scripts/test-igourmete-import*.js`, `server/scripts/test-epicpos-sync-http.js`, `server/scripts/test-epicpos-commit-upsert.js`, `server/scripts/test-member-id.js`, dan `epicExport/scripts/test-push-check.js`.
 7. **`src/routes/index.js` tidak dipakai** `server.js` (mount langsung per-router). Jangan bingung kalau isinya cuma health.
 8. **Migrasi manual terakhir (2026-11-26):** `points.memberId` dan `members_logs.userId` diubah ke `VARCHAR(50)`. Environment lain (staging/prod) wajib menjalankan ALTER ini bersamaan dengan deploy kode terbaru, karena `members.id` sudah `VARCHAR`:
 
@@ -671,6 +672,27 @@ npm start
   - `GET /api/admin/users/:id` (`admin.users.controller.js`) menambah array `loginHistory`: `SELECT id, userId, note, success, inputDate FROM users_logs WHERE userId = ? ORDER BY id DESC LIMIT 30` (log ditulis `auth.service.logLogin()` dengan `userId` numerik = `users.id`). Bentuk response lama (`user`, `tokens`, `merchants`) tidak berubah.
   - Admin `user-detail`: kartu **Login History** (ID, Status Success/Failed, Note, Date waktu lokal) di bawah tabel token, dengan empty state dan badge jumlah baris. `npm run build` sukses.
   - Smoke HTTP sementara 15 assertion lulus (401 tanpa JWT, jumlah baris = `min(total, 30)`, urut `id DESC`, semua baris milik user tsb, `success` 0/1, field lama tetap ada, user tanpa log → array kosong, user tak dikenal `404`).
+- **2026-12-01 (lanjutan 6)** — Perbaikan error production `Incorrect arguments to mysqld_stmt_execute` di `GET /api/admin/imports/epicpos?page=1&pageSize=10`:
+  - Akar masalah: helper `query()` di `config/db.js` memakai `pool.execute()` (server-side prepared statement). MySQL/MariaDB membalas `ER_WRONG_ARGUMENTS` (errno 1210) bila argumen `mysqld_stmt_execute` tidak cocok — jumlah `?` ≠ jumlah params, atau param berupa object/array/undefined. Pola `LIMIT ? OFFSET ?` di service staging adalah kandidat paling rawan di server berbeda versi/konfigurasi.
+  - `modules/sync/epicpos.service.js` (`listBatches`, `getBatchRows`) dan `modules/import/igourmete.service.js` (`listBatches`, `getBatchRows`): `pageSize`/`offset` yang sudah integer tervalidasi (`toPage`/`toPageSize`) kini **di-inline** ke SQL (`LIMIT ${pageSize} OFFSET ${offset}`), params tinggal milik `WHERE`.
+  - `config/db.js`: bila `execute()` gagal dengan `ER_WRONG_ARGUMENTS`, query diulang sekali lewat text protocol (`pool.query`, params di-escape client-side) dan kegagalan pertama dicatat `console.warn` (SQL, jumlah param, jumlah placeholder) — mencegah endpoint 500 massal tanpa menutup jejak diagnosis.
+  - `middleware/errorHandler.js`: error sekarang **selalu** di-log (termasuk `NODE_ENV=production`, sebelumnya senyap) berikut `code`, `errno`, `sqlState`, `sqlMessage`, dan `sql`, tanpa mengubah bentuk response `{ success: false, message }`.
+  - `scripts/test-epicpos-members-http.js`: ekspektasi email disamakan dengan perilaku `insertMembers()` (selalu lowercase) supaya suite lama hijau lagi.
+  - Verifikasi: probe sementara 8 assertion (1210 tereproduksi lokal, fallback mengembalikan baris, paging staging OK) + `test-epicpos-sync-http.js` 21 assertion, `test-igourmete-import-http.js` 20 assertion, `test-epicpos-members-http.js` 11 assertion — semua lulus.
+- **2026-12-01 (lanjutan 7)** — Penyesuaian setelah memastikan server production memakai **MySQL 8.0.33** (lokal MariaDB 10.4):
+  - MySQL 8 menolak prepared statement yang argumennya tidak cocok, MariaDB 10.4 menerimanya diam-diam — jadi bug tipe ini hanya muncul di production. Aturan #9.1.3 dipertajam: `LIMIT`/`OFFSET` **wajib** diinterpolasi dari integer, bukan `LIMIT ?`.
+  - `config/db.js`: menambah `warnPlaceholderMismatch()` — bila jumlah `?` ≠ jumlah params, satu warning berisi `placeholders`, `paramCount`, dan `sql` dicetak sekali per SQL (tidak melempar error, jadi perilaku lokal tidak berubah; tujuannya menangkap bug yang di MySQL 8 akan jadi 1210).
+  - `routes/health.routes.js`: `GET /api/health` kini juga mengembalikan `version`, `env`, `node`, dan `startedAt` sehingga bisa dipakai memastikan droplet sudah menjalankan build terbaru (`uptime`/`startedAt` reset setelah `pm2 restart`). `swagger.json` ikut diperbarui.
+  - `scripts/check-stmt-arguments.js` (baru): diagnosa mandiri ke server DB yang sedang dipakai — menguji 8 bentuk argumen lewat `pool.execute()` langsung (tanpa fallback) lalu mencetak OK/FAIL per kasus. Jalankan `node scripts/check-stmt-arguments.js` di droplet untuk tahu pola mana yang ditolak MySQL 8.0.33. Hasil lokal (MariaDB 10.4.28): yang ditolak hanya **param kurang** dan **param object**, keduanya persis `ER_WRONG_ARGUMENTS` 1210 `"Incorrect arguments to mysqld_stmt_execute"`; `LIMIT ?` integer/string/float dan param berlebih diterima — itulah sebabnya bug ini lolos di lokal.
+  - Verifikasi: probe sementara `/api/health` 10 assertion lulus, JSON swagger valid, `check-stmt-arguments.js` berjalan (2/8 FAIL sesuai harapan di MariaDB), dan tiga suite staging tetap hijau (21 + 20 + 11 assertion) tanpa false positive dari warning mismatch.
+- **2026-12-01 (lanjutan 8)** — Query jalur `epicpos` (controller `admin.epicpos-sync.controller.js` → `modules/sync/epicpos.service.js`) disamakan untuk **MySQL 8.0.33** production tanpa merusak **MariaDB 10.4** lokal:
+  - `SELECT *` di `epicpos_sync_batch` diganti daftar kolom eksplisit (`BATCH_COLUMNS` / `BATCH_SELECT`) untuk `listBatches`, `getBatch`, dan `commitBatch` — hasil tidak bergantung urutan/kolom tambahan dan tidak menarik `commit_result` yang tidak dipakai endpoint list.
+  - Klause paging dipusatkan di helper `limitClause(pageSize, offset)` yang memaksa `Math.trunc` (fallback `DEFAULT_PAGE_SIZE`/0), jadi `LIMIT ... OFFSET ...` tetap inline dan tidak ada jalan masuk karakter non-angka ke SQL.
+  - Upsert `transaction` di `epicpos.service.js` & `igourmete.service.js` tidak lagi memakai `VALUES(col)` (deprecated sejak MySQL 8.0.20 → warning 1287) dan **tidak** memakai row alias `AS new` (belum didukung MariaDB 10.4): nilai kolom yang di-update dikirim ulang sebagai placeholder lewat `TRANSACTION_UPSERT_SQL` + `buildTransactionUpsertParams()` (16 param epicpos, 13 param igourmete).
+  - `config/db.js`: helper baru `assertPlaceholderCount(sql, params)` — melempar error jelas bila jumlah `?` ≠ jumlah param. Dipakai di dalam transaksi commit yang memanggil `connection.query()` langsung (di luar helper `query()` yang hanya memberi warning).
+  - `inserted`/`updated` sekarang deterministik: `affectedRows` upsert beda arti antar engine (MySQL 8: `0` = baris lama tidak berubah, MariaDB 10.4: `1`), jadi status baris ditentukan dari `fetchExistingBills()` — satu `SELECT bill FROM transaction WHERE bill IN (...)` (chunk 500 baris) sebelum upsert.
+  - `scripts/test-epicpos-commit-upsert.js` (baru, tanpa HTTP): 11 assertion langsung ke service + DB lokal — 16 placeholder == 16 param, commit baru = 2 inserted, commit ulang bill sama = 2 updated tanpa duplikat, `totalAmount`/`note` ter-update, data probe dibersihkan.
+  - Verifikasi: `test-epicpos-commit-upsert.js` 11 assertion, `test-epicpos-sync-http.js` 21, `test-igourmete-import-http.js` 20, `test-epicpos-members-http.js` 11 — semua lulus; `VALUES(...)` di `ON DUPLICATE KEY UPDATE` dan `LIMIT ?` sudah tidak ada lagi di `src/`.
 - **2026-11-30** — Sinkronisasi check EpixPOS (push epicExport → staging → commit):
   - Endpoint baru `POST /api/v1/pos/checks` (auth `x-api-key` vs `SYNC_API_KEY`) untuk bulk push maks 500 baris; data masuk staging `epicpos_sync_batch` + `epicpos_check_daily`, **tidak** langsung ke `transaction`.
   - Endpoint admin baru `/api/admin/imports/epicpos` (list/detail/rows/commit/delete); commit = upsert ke `transaction` dengan `syncType = 'EpixPOS'` tanpa menulis `points`.

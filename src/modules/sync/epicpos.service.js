@@ -1,4 +1,4 @@
-const { getPool, query } = require('../../config/db');
+const { getPool, query, assertPlaceholderCount } = require('../../config/db');
 const {
   MAX_ROWS_PER_REQUEST,
   DEFAULT_PAGE_SIZE,
@@ -40,6 +40,125 @@ const DAILY_ROW_COLUMNS = [
   'message',
   'rawJson'
 ];
+
+// Kolom `epicpos_sync_batch` yang dipakai `serializeBatch()`. Dipilih eksplisit
+// (bukan `SELECT *`) supaya query stabil di MySQL 8.0.33 maupun MariaDB lokal:
+// hasil tidak bergantung urutan/kolom tambahan dan tidak menarik kolom JSON
+// besar yang tidak dipakai endpoint list.
+const BATCH_COLUMNS = [
+  'id',
+  'source',
+  'outletCode',
+  'windowStart',
+  'windowEnd',
+  'fingerprint',
+  'row_count',
+  'error_count',
+  'warning_count',
+  'status',
+  'commit_result',
+  'created_by',
+  'created_at',
+  'committed_by',
+  'committed_at'
+];
+
+const BATCH_SELECT = BATCH_COLUMNS.join(', ');
+
+/**
+ * Upsert baris staging ke `transaction` yang jalan sama di MySQL 8.0.33
+ * (production) dan MariaDB 10.4 (lokal):
+ *
+ * - Fungsi `VALUES(col)` di `ON DUPLICATE KEY UPDATE` **tidak** dipakai karena
+ *   deprecated sejak MySQL 8.0.20 (warning 1287) dan akan dihapus.
+ * - Row alias `AS new` (pengganti resminya) **tidak** dipakai karena belum
+ *   didukung MariaDB 10.4.
+ * - Karena itu nilai kolom yang di-update dikirim ulang sebagai placeholder:
+ *   9 placeholder di INSERT + 7 di UPDATE = 16, harus sama dengan panjang
+ *   `buildTransactionUpsertParams()` (dijaga `assertPlaceholderCount`).
+ */
+const TRANSACTION_UPSERT_SQL = `INSERT INTO transaction
+   (checkUid, memberId, merchantId, outletCode, bill, totalAmount, totalRedeem,
+    redeemCode, approvalCode, billDate, note, syncType)
+ VALUES (?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, ?)
+ ON DUPLICATE KEY UPDATE
+   checkUid = ?,
+   memberId = ?,
+   outletCode = ?,
+   totalAmount = ?,
+   billDate = ?,
+   note = ?,
+   syncType = ?`;
+
+const buildTransactionUpsertParams = (row, merchantId, outletCode) => [
+  row.checkUid,
+  row.memberId,
+  merchantId,
+  outletCode,
+  row.bill,
+  row.totalAmount,
+  row.billDate,
+  row.note,
+  row.syncType,
+  // Diulang untuk klausa ON DUPLICATE KEY UPDATE.
+  row.checkUid,
+  row.memberId,
+  outletCode,
+  row.totalAmount,
+  row.billDate,
+  row.note,
+  row.syncType
+];
+
+const EXISTING_BILL_CHUNK_SIZE = 500;
+
+/**
+ * Kumpulan `bill` yang sudah ada di `transaction`.
+ *
+ * `affectedRows` dari `INSERT ... ON DUPLICATE KEY UPDATE` tidak bisa dipakai
+ * untuk membedakan insert vs update lintas engine: MySQL 8 mengembalikan 0 bila
+ * baris lama tidak berubah, sedangkan MariaDB 10.4 mengembalikan 1. Karena itu
+ * status tiap baris (insert/update) ditentukan dari hasil query ini supaya
+ * angka `inserted`/`updated` sama di production (MySQL 8) dan lokal (MariaDB).
+ */
+const fetchExistingBills = async (connection, bills) => {
+  const existing = new Set();
+  const uniqueBills = [...new Set(bills.filter(Boolean))];
+
+  for (let offset = 0; offset < uniqueBills.length; offset += EXISTING_BILL_CHUNK_SIZE) {
+    const chunk = uniqueBills.slice(offset, offset + EXISTING_BILL_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+
+    // eslint-disable-next-line no-await-in-loop
+    const [rows] = await connection.query(
+      `SELECT bill FROM transaction WHERE bill IN (${placeholders})`,
+      chunk
+    );
+
+    rows.forEach((row) => existing.add(row.bill));
+  }
+
+  return existing;
+};
+
+/**
+ * Klausa `LIMIT ... OFFSET ...` versi inline.
+ *
+ * MySQL 8 (production 8.0.33) menolak prepared statement `LIMIT ? OFFSET ?`
+ * bila parameter diikat sebagai string/non-integer dan membalas
+ * ER_WRONG_ARGUMENTS 1210 - "Incorrect arguments to mysqld_stmt_execute".
+ * Nilai di sini dipaksa integer lewat `Math.trunc` (bukan sekadar
+ * `String(...)`), jadi tidak ada jalan masuk karakter non-angka ke SQL.
+ */
+const limitClause = (pageSize, offset) => {
+  const size = Number(pageSize);
+  const start = Number(offset);
+
+  const safeSize = Number.isFinite(size) && size > 0 ? Math.trunc(size) : DEFAULT_PAGE_SIZE;
+  const safeStart = Number.isFinite(start) && start > 0 ? Math.trunc(start) : 0;
+
+  return `LIMIT ${safeSize} OFFSET ${safeStart}`;
+};
 
 const bulkInsert = async (connection, table, columns, rows) => {
   if (rows.length === 0) {
@@ -200,9 +319,16 @@ const listBatches = async (options = {}) => {
   );
   const total = Number(countRows[0].total);
 
+  // `pageSize`/`offset` sudah integer tervalidasi (toPageSize/toPage), jadi
+  // LIMIT/OFFSET di-inline lewat `limitClause()` - bukan `LIMIT ? OFFSET ?`
+  // yang bisa ditolak MySQL 8 dengan ER_WRONG_ARGUMENTS 1210.
   const rows = await query(
-    `SELECT * FROM epicpos_sync_batch ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+    `SELECT ${BATCH_SELECT}
+       FROM epicpos_sync_batch
+       ${whereSql}
+       ORDER BY id DESC
+       ${limitClause(pageSize, offset)}`,
+    params
   );
 
   return {
@@ -218,7 +344,10 @@ const listBatches = async (options = {}) => {
 };
 
 const getBatch = async (batchId) => {
-  const rows = await query('SELECT * FROM epicpos_sync_batch WHERE id = ? LIMIT 1', [batchId]);
+  const rows = await query(
+    `SELECT ${BATCH_SELECT} FROM epicpos_sync_batch WHERE id = ? LIMIT 1`,
+    [batchId]
+  );
 
   if (rows.length === 0) {
     throw httpError(`EpixPOS batch ${batchId} not found`, 404);
@@ -270,14 +399,15 @@ const getBatchRows = async (batchId, options = {}) => {
   );
   const total = Number(countRows[0].total);
 
+  // Sama seperti listBatches: LIMIT/OFFSET integer di-inline, bukan di-bind.
   const rows = await query(
     `SELECT id, rowNo, checkId, checkUid, bill, memberId, totalAmount, billDate, note, syncType,
             severity, message, rawJson
        FROM epicpos_check_daily
        ${whereSql}
        ORDER BY rowNo ASC, id ASC
-       LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+       ${limitClause(pageSize, offset)}`,
+    params
   );
 
   return {
@@ -447,7 +577,7 @@ const commitBatch = async (batchId, options = {}) => {
     await connection.beginTransaction();
 
     const [rows] = await connection.query(
-      'SELECT * FROM epicpos_sync_batch WHERE id = ? FOR UPDATE',
+      `SELECT ${BATCH_SELECT} FROM epicpos_sync_batch WHERE id = ? FOR UPDATE`,
       [batchId]
     );
 
@@ -482,41 +612,30 @@ const commitBatch = async (batchId, options = {}) => {
     const merchantId = resolveMerchantId(batch.outletCode);
     // Outlet pencatat transaksi diambil dari header staging, bukan dari baris check.
     const outletCode = clip(String(batch.outletCode || '').trim(), 250);
+    // Insert vs update ditentukan dari kondisi `transaction` sebelum upsert.
+    const existingBills = await fetchExistingBills(
+      connection,
+      dailyRows.map((row) => row.bill)
+    );
     let inserted = 0;
     let updated = 0;
 
     for (const row of dailyRows) {
-      // eslint-disable-next-line no-await-in-loop
-      const [result] = await connection.query(
-        `INSERT INTO transaction
-           (checkUid, memberId, merchantId, outletCode, bill, totalAmount, totalRedeem,
-            redeemCode, approvalCode, billDate, note, syncType)
-         VALUES (?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           checkUid = VALUES(checkUid),
-           memberId = VALUES(memberId),
-           outletCode = VALUES(outletCode),
-           totalAmount = VALUES(totalAmount),
-           billDate = VALUES(billDate),
-           note = VALUES(note),
-           syncType = VALUES(syncType)`,
-        [
-          row.checkUid,
-          row.memberId,
-          merchantId,
-          outletCode,
-          row.bill,
-          row.totalAmount,
-          row.billDate,
-          row.note,
-          row.syncType
-        ]
-      );
+      // Lihat TRANSACTION_UPSERT_SQL: portable untuk MySQL 8.0.33 & MariaDB 10.4.
+      const upsertParams = buildTransactionUpsertParams(row, merchantId, outletCode);
 
-      if (result.affectedRows === 1) {
-        inserted += 1;
-      } else {
+      // Jumlah param harus pas dengan jumlah `?` (MySQL 8 -> ER_WRONG_ARGUMENTS 1210).
+      assertPlaceholderCount(TRANSACTION_UPSERT_SQL, upsertParams);
+
+      // eslint-disable-next-line no-await-in-loop
+      await connection.query(TRANSACTION_UPSERT_SQL, upsertParams);
+
+      if (existingBills.has(row.bill)) {
         updated += 1;
+      } else {
+        inserted += 1;
+        // Bill duplikat di batch yang sama: kemunculan berikutnya = update.
+        existingBills.add(row.bill);
       }
     }
 

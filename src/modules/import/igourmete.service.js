@@ -1,4 +1,4 @@
-const { getPool, query } = require('../../config/db');
+const { getPool, query, assertPlaceholderCount } = require('../../config/db');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const {
@@ -304,9 +304,12 @@ const listBatches = async (options = {}) => {
   const countRows = await query(`SELECT COUNT(*) AS total FROM dbf_import_batch ${whereSql}`, params);
   const total = Number(countRows[0].total);
 
+  // `pageSize`/`offset` integer tervalidasi -> di-inline supaya tidak kena
+  // ER_WRONG_ARGUMENTS ("Incorrect arguments to mysqld_stmt_execute") saat
+  // parameter LIMIT di-bind di prepared statement.
   const rows = await query(
-    `SELECT * FROM dbf_import_batch ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+    `SELECT * FROM dbf_import_batch ${whereSql} ORDER BY id DESC LIMIT ${pageSize} OFFSET ${offset}`,
+    params
   );
 
   return {
@@ -383,8 +386,8 @@ const getBatchRows = async (batchId, options = {}) => {
        FROM dbf_igourmete_daily
        ${whereSql}
        ORDER BY rowNo ASC, id ASC
-       LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+       LIMIT ${pageSize} OFFSET ${offset}`,
+    params
   );
 
   return {
@@ -530,6 +533,71 @@ const ensureMembersFromRows = async (connection, rows) => {
 
 const TRANSACTION_SYNC_TYPE = 'dbf_igourmate';
 
+/**
+ * Upsert ke `transaction` yang jalan sama di MySQL 8.0.33 (production) dan
+ * MariaDB 10.4 (lokal):
+ * - tanpa `VALUES(col)` (deprecated sejak MySQL 8.0.20),
+ * - tanpa row alias `AS new` (belum ada di MariaDB 10.4).
+ * Nilai kolom yang di-update dikirim ulang sebagai placeholder:
+ * 7 placeholder di INSERT + 6 di UPDATE = 13 = panjang param builder di bawah.
+ */
+const TRANSACTION_UPSERT_SQL = `INSERT INTO transaction
+   (checkUid, memberId, merchantId, bill, totalAmount, totalRedeem,
+    redeemCode, approvalCode, billDate, note, syncType)
+ VALUES (?, ?, 0, ?, ?, 0, '', '', ?, ?, ?)
+ ON DUPLICATE KEY UPDATE
+   checkUid = ?,
+   memberId = ?,
+   totalAmount = ?,
+   billDate = ?,
+   note = ?,
+   syncType = ?`;
+
+const buildTransactionUpsertParams = ({ checkUid, memberId, bill, totalAmount, billDate, note }) => [
+  checkUid,
+  memberId,
+  bill,
+  totalAmount,
+  billDate,
+  note,
+  TRANSACTION_SYNC_TYPE,
+  // Diulang untuk klausa ON DUPLICATE KEY UPDATE.
+  checkUid,
+  memberId,
+  totalAmount,
+  billDate,
+  note,
+  TRANSACTION_SYNC_TYPE
+];
+
+/**
+ * Kumpulan `bill` yang sudah ada di `transaction`.
+ *
+ * `affectedRows` dari `INSERT ... ON DUPLICATE KEY UPDATE` beda arti antar
+ * engine (MySQL 8: 0 = baris lama tidak berubah, MariaDB 10.4: 1), jadi
+ * insert/update ditentukan dari query ini agar angkanya konsisten di
+ * production (MySQL 8.0.33) dan lokal (MariaDB 10.4).
+ */
+const fetchExistingBills = async (connection, bills) => {
+  const existing = new Set();
+  const uniqueBills = [...new Set(bills.filter(Boolean))];
+
+  for (let offset = 0; offset < uniqueBills.length; offset += CHUNK_SIZE) {
+    const chunk = uniqueBills.slice(offset, offset + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+
+    // eslint-disable-next-line no-await-in-loop
+    const [rows] = await connection.query(
+      `SELECT bill FROM transaction WHERE bill IN (${placeholders})`,
+      chunk
+    );
+
+    rows.forEach((row) => existing.add(row.bill));
+  }
+
+  return existing;
+};
+
 const buildTransactionBill = (row) => {
   const checkDate = formatDateOnly(row.checkDate);
   const checkNo = clip(row.checkNo, 50);
@@ -559,6 +627,11 @@ const sendRowsToTransaction = async (connection, batchId, rows) => {
   let inserted = 0;
   let updated = 0;
   let skipped = 0;
+  // Insert vs update ditentukan dari kondisi `transaction` sebelum upsert.
+  const existingBills = await fetchExistingBills(
+    connection,
+    rows.map((row) => buildTransactionBill(row))
+  );
 
   for (const row of rows) {
     const bill = buildTransactionBill(row);
@@ -576,33 +649,31 @@ const sendRowsToTransaction = async (connection, batchId, rows) => {
       ? Math.round(Number(row.checkTot))
       : 0;
 
-    const [result] = await connection.query(
-      `INSERT INTO transaction
-         (checkUid, memberId, merchantId, bill, totalAmount, totalRedeem,
-          redeemCode, approvalCode, billDate, note, syncType)
-       VALUES (?, ?, 0, ?, ?, 0, '', '', ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         checkUid = VALUES(checkUid),
-         memberId = VALUES(memberId),
-         totalAmount = VALUES(totalAmount),
-         billDate = VALUES(billDate),
-         note = VALUES(note),
-         syncType = VALUES(syncType)`,
-      [
-        clip(row.checkUid, 50) || '',
-        clip(row.member, 50) || '',
-        bill,
-        totalAmount,
-        billDate,
-        clip(`Igourmate DBF batch #${batchId} | check ${row.checkNo}`, 250),
-        TRANSACTION_SYNC_TYPE
-      ]
-    );
+    const checkUid = clip(row.checkUid, 50) || '';
+    const memberId = clip(row.member, 50) || '';
+    const note = clip(`Igourmate DBF batch #${batchId} | check ${row.checkNo}`, 250);
 
-    if (result.affectedRows === 1) {
-      inserted += 1;
-    } else {
+    // Upsert portabel MySQL 8.0.33 + MariaDB 10.4 (lihat TRANSACTION_UPSERT_SQL).
+    const upsertParams = buildTransactionUpsertParams({
+      checkUid,
+      memberId,
+      bill,
+      totalAmount,
+      billDate,
+      note
+    });
+
+    // Jumlah param harus pas dengan jumlah `?` (MySQL 8 -> ER_WRONG_ARGUMENTS 1210).
+    assertPlaceholderCount(TRANSACTION_UPSERT_SQL, upsertParams);
+
+    await connection.query(TRANSACTION_UPSERT_SQL, upsertParams);
+
+    if (existingBills.has(bill)) {
       updated += 1;
+    } else {
+      inserted += 1;
+      // Bill duplikat di batch yang sama: kemunculan berikutnya = update.
+      existingBills.add(bill);
     }
   }
 

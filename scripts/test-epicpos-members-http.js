@@ -157,11 +157,13 @@ const start = async () => {
     const b1 = byId.get(`${PREFIX}B1`);
     const c1 = byId.get(`${PREFIX}C1`);
 
+    // `members.email` selalu disimpan lowercase oleh insertMembers(), dan email
+    // kosong jatuh ke kode member — jadi ekspektasi di sini juga lowercase.
     assert(
       stored.length === 3 &&
         a1 &&
         a1.phone === `${PREFIX}PHONE1` &&
-        a1.email === `${PREFIX}a1@example.com` &&
+        a1.email === `${PREFIX}a1@example.com`.toLowerCase() &&
         a1.name === 'Test A1' &&
         a1.birthdate === '1990-05-06' &&
         /^\$2/.test(a1.password_hash || ''),
@@ -170,7 +172,7 @@ const start = async () => {
     assert(
       b1 &&
         b1.phone === `${PREFIX}B1` &&
-        b1.email === `${PREFIX}B1` &&
+        b1.email === `${PREFIX}B1`.toLowerCase() &&
         b1.name === `${PREFIX}B1` &&
         b1.birthdate === '1990-01-01',
       'empty phone/email/name/DOB fall back to the member code and default birthdate'

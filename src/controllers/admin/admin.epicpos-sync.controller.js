@@ -22,6 +22,14 @@ const handleError = (res, next, error) => {
 };
 
 // EpixPOS sync staging -> review manual -> commit ke `transaction`.
+//
+// Catatan kompatibilitas: semua SQL endpoint ini ada di
+// `modules/sync/epicpos.service.js` dan sudah disesuaikan untuk
+// MySQL 8.0.33 (production) sekaligus MariaDB 10.4 (lokal):
+// - `page`/`pageSize` divalidasi jadi integer lalu LIMIT/OFFSET di-inline
+//   (bukan `LIMIT ?` yang bisa memicu ER_WRONG_ARGUMENTS 1210).
+// - Kedua nilai itu juga di-parse ulang di service (`toPage`/`toPageSize`),
+//   jadi controller cukup meneruskan `req.query` apa adanya.
 const list = async (req, res, next) => {
   try {
     const result = await service.listBatches({
