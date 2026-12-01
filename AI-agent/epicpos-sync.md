@@ -139,6 +139,7 @@ Aturan commit:
    |---|---|
    | `checkUid` | `checkUid` |
    | `memberId` | `memberId` |
+   | `epicpos_sync_batch.outletCode` | `outletCode` (dari header batch) |
    | `bill` | `bill` (UNIQUE → kunci idempotensi) |
    | `totalAmount` | `totalAmount` |
    | `billDate` | `billDate` |
@@ -296,3 +297,7 @@ node scripts/push-check.js --db=GTL_GADING_SERPONG --start=2026-11-25 --end=2026
 7. Duplikasi dijaga dua lapis: `fingerprint` batch (outlet + window + daftar
    bill) menolak push ulang identik dengan `409`, dan `transaction.bill` UNIQUE
    membuat commit ulang bersifat update.
+8. `transaction.outletCode` diisi dari `epicpos_sync_batch.outletCode` (header
+   batch), bukan dari payload baris check, sehingga transaksi EpixPOS bisa
+   difilter per outlet. Nilai ini ikut di-update saat commit ulang (`ON DUPLICATE
+   KEY UPDATE`).

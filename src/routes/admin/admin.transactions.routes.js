@@ -4,7 +4,9 @@ const controller = require('../../controllers/admin/admin.transactions.controlle
 
 const router = express.Router();
 
-router.get('/',    auth, controller.list);
-router.get('/:id', auth, controller.detail);
+// `/outlets` harus di atas `/:id` supaya tidak tertangkap sebagai id.
+router.get('/',         auth, controller.list);
+router.get('/outlets',  auth, controller.outlets);
+router.get('/:id',      auth, controller.detail);
 
 module.exports = router;

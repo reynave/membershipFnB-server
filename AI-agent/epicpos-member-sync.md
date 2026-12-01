@@ -57,6 +57,11 @@ Baris:
 | `birthdate` | `YYYY-MM-DD` atau ISO datetime; tidak valid/kosong → `1990-01-01`. |
 | `name` | Maks 120; kosong → diisi `id`. |
 
+epicExport sudah merapikan baris sebelum request (`memberSync.service.js`):
+teks di-trim, placeholder `' 0 '` dikirim sebagai string kosong, dan `name`
+diubah ke Title Case (`AGNES  CHOU` → `Agnes Chou`). Nilai kosong itu lalu
+diisi `id` oleh server.
+
 ## 3. Aturan penyimpanan
 
 1. Normalisasi dulu (`normaliseMemberRow`), lalu tolak baris yang tidak layak

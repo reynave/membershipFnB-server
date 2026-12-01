@@ -182,7 +182,7 @@ const insertMembers = async (rows) => {
     const params = [];
 
     for (const row of chunk) {
-      params.push(row.id, row.phone, row.email, row.name, row.birthdate, passwordHash);
+      params.push(row.id, row.phone, row.email.toLowerCase(), row.name.replace("00", ""), row.birthdate, passwordHash);
     }
 
     // eslint-disable-next-line no-await-in-loop

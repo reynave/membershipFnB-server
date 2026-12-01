@@ -202,7 +202,7 @@ const start = async () => {
     );
 
     const transactionRows = await query(
-      `SELECT bill, checkUid, memberId, totalAmount, billDate, syncType
+      `SELECT bill, checkUid, memberId, outletCode, totalAmount, billDate, syncType
          FROM transaction
         WHERE bill IN (?, ?)
         ORDER BY bill ASC`,
@@ -213,10 +213,11 @@ const start = async () => {
       transactionRows.length === 2 &&
         secondTransaction &&
         secondTransaction.memberId === '00000000000000000000' &&
+        secondTransaction.outletCode === OUTLET &&
         secondTransaction.totalAmount === 20000 &&
         secondTransaction.checkUid === `${OUTLET}:20260915:1002` &&
         secondTransaction.syncType === 'EpixPOS',
-      'commit keeps the outlet bill prefix, member code and POS timestamp'
+      'commit keeps the outlet bill prefix, outletCode, member code and POS timestamp'
     );
 
     const secondCommit = await fetch(

@@ -328,17 +328,18 @@ Auth admin = JWT Bearer dari `POST /api/admin/auth/login` (tabel `users`).
 | GET | `/api/admin/member/profile` | JWT | Profil user admin yang login |
 | GET | `/api/admin/member/points/history` | JWT | History point untuk user admin |
 | GET | `/api/admin/members` | JWT | List member (search/filter/pagination) |
-| GET | `/api/admin/members/:id` | JWT | Detail member + balance + history + `voucherHistory` |
+| GET | `/api/admin/members/:id` | JWT | Detail member + balance + `history` (point) + `voucherHistory` + `transactionHistory` |
 | GET | `/api/admin/redemptions` | JWT | List redeem point |
 | GET | `/api/admin/redemptions/:id` | JWT | Detail redeem |
 | GET | `/api/admin/tiers` | JWT | List tier |
-| GET | `/api/admin/transactions` | JWT | Ledger transaksi (tabel utama `transaction`, point diagregasi per `transactionId`, filter search/type/rentang tanggal) |
+| GET | `/api/admin/transactions` | JWT | Ledger transaksi (tabel utama `transaction`, filter search/`type=redeem`/`outletCode`/rentang tanggal; tidak membaca tabel `points`) |
+| GET | `/api/admin/transactions/outlets` | JWT | Daftar outlet unik (`transaction.outletCode`, `presence = 1`, tanpa nilai kosong) untuk dropdown "Select Outlet" — balasan `{ total, rows: [...] }` |
 | GET | `/api/admin/transactions/:id` | JWT | Detail transaksi by `transaction.id` |
 | GET | `/api/admin/points` | JWT | Buku besar point + filter (search/type/archived/rentang tanggal) + `summary` |
 | GET | `/api/admin/points/:id` | JWT | Detail satu baris `points` (join bill, member, merchant, tier) |
 | GET | `/api/admin/users` | JWT | List admin user + ringkasan token |
 | POST | `/api/admin/users` | JWT | Create admin user |
-| GET | `/api/admin/users/:id` | JWT | Detail user + tokens + merchant aktif |
+| GET | `/api/admin/users/:id` | JWT | Detail user + tokens + merchant aktif + `loginHistory` (30 log terbaru) |
 | PUT | `/api/admin/users/:id` | JWT | Update user |
 | DELETE | `/api/admin/users/:id` | JWT | Soft delete user |
 | POST | `/api/admin/users/:id/tokens` | JWT | Buat token POS (`pos_live_*`) |
@@ -642,6 +643,34 @@ npm start
 
 ## 15. Changelog Dokumen
 
+- **2026-12-01** — Commit EpixPOS kini mengisi `transaction.outletCode`:
+  - `commitBatch()` (`src/modules/sync/epicpos.service.js`) menulis `outletCode` dari header `epicpos_sync_batch.outletCode` (maks 250 char) pada `INSERT ... ON DUPLICATE KEY UPDATE` ke `transaction`, sehingga transaksi EpixPOS bisa difilter per outlet dan ikut ter-update saat commit ulang.
+  - Smoke test `scripts/test-epicpos-sync-http.js` assertion #14 diperluas untuk memverifikasi `transaction.outletCode` (21 assertion, lulus).
+- **2026-12-01 (lanjutan)** — `admin.transactions.controller.js` dirapikan agar mudah menambah JOIN:
+  - Fragmen `POINTS_SUM_JOIN` / `LATEST_POINT_JOIN` / `MEMBER_MERCHANT_JOIN` / `SELECT_COLUMNS` diganti `buildListSql(where, pageSize, offset)` dan `buildCountSql(where)`: satu blok SQL utuh dengan semua `LEFT JOIN` inline (alias `t`, `p`, `pl`, `tr`, `m`, `mc`) + penanda `-- >>> JOIN BARU <<<`. Detail transaksi memakai builder yang sama (`t.id = ?`, limit 1).
+  - SQL final bisa dilihat lewat env `DEBUG_SQL=1` (log server) atau `?debugSql=1` (response memuat `sql: { count, list }` + `params`).
+  - Regresi dicek lewat HTTP smoke sementara: 21 assertion (paginasi, count, filter tanggal, search, `type=redeem`, detail 200/404/422) — lulus, data & bentuk response tidak berubah.
+  - Filter dasar `buildFilter()` ditambah `COALESCE(CAST(t.memberId AS UNSIGNED), 0) > 0`: transaksi tanpa member (`memberId` NULL / `''` / `'0'`) tidak lagi muncul di ledger (data dev: 54 → 16 baris). Detail by id tetap bisa dibuka.
+  - Join agregat `p` dikembalikan ke `buildCountSql()` (sempat hilang saat refactor) karena `type=point_in|redeem` memakai `p.pointIn`/`p.pointOut` di WHERE — tanpa itu endpoint balas `500 Unknown column 'p.pointIn'`. Diverifikasi ulang lewat HTTP (9 assertion).
+- **2026-12-01 (lanjutan 2)** — Endpoint transaksi admin tidak lagi menyentuh tabel `points`:
+  - `buildListSql()` / `buildCountSql()` kini hanya join `members` (`m`) & `merchant` (`mc`); JOIN agregat `p`, `points pl`, dan `tier tr` dihapus karena ledger point punya endpoint sendiri (`/api/admin/points`).
+  - Response tidak lagi memuat `pointIn`, `pointOut`, `pointRows`, `pointId`, `pointNote`, `tierName`, `archived` (milik points), dan `transactionDate` (dulu `p.pointDate`). Tanggal transaksi memakai `billDate`.
+  - `type=point_in` ditolak `422` (tidak mungkin dihitung tanpa `points`); `type=redeem` tetap jalan memakai `t.totalRedeem > 0`.
+  - Smoke HTTP sementara 20 assertion lulus (SQL list/count tanpa `points`/`tier`, kolom response sesuai, `type=redeem`, `point_in` 422, search, rentang tanggal, format tanggal invalid 422, detail 200/404/422).
+  - Frontend admin disesuaikan: kolom `DATE` di daftar memakai `billDate`, kartu "Point Entry" di detail diganti "Redeem & Status" (`totalRedeem`, `redeemCode`, `approvalCode`, `status`, `outletCode`, `transactionArchived`, `updateDate`), field `filterType` mati dihapus. `npm run build` sukses.
+- **2026-12-01 (lanjutan 3)** — Dropdown outlet di halaman transaksi admin:
+  - Endpoint baru `GET /api/admin/transactions/outlets` (JWT): `SELECT outletCode FROM transaction WHERE presence = 1 AND outletCode <> '' GROUP BY outletCode ORDER BY outletCode` → `{ total, rows: ["GTL_GADING_SERPONG", ...] }`. Route didaftarkan **sebelum** `/:id` supaya `/outlets` tidak tertangkap sebagai id.
+  - `GET /api/admin/transactions` menerima filter `?outletCode=` (exact match `t.outletCode = ?`; kosong = semua outlet) di `buildFilter()`; count & list memakai WHERE yang sama.
+  - Admin `/transactions`: dropdown "Select Outlet" (`All Outlets` + daftar outlet) memuat `/outlets` sekali saat halaman dibuka, nilainya dikirim sebagai `outletCode`, dan ikut di-reset tombol reset. `npm run build` sukses.
+  - Smoke HTTP sementara 13 assertion lulus (401 tanpa JWT, rows = hasil SQL distinct, filter per outlet, outlet tak dikenal = 0, `outletCode` kosong = tanpa filter, detail by id, validasi format tanggal tetap `422`).
+- **2026-12-01 (lanjutan 4)** — Riwayat transaksi member di halaman detail admin:
+  - `GET /api/admin/members/:id` (`admin.members.controller.js`) menambah array `transactionHistory` (maks 50 baris terbaru): `transaction` milik member (`t.memberId = members.id`, `presence = 1`) + `LEFT JOIN merchant` → `id, bill, billDate, totalAmount, totalRedeem, redeemCode, approvalCode, status, syncType, outletCode, note, merchantName`. Bentuk response lama (`member`, `balance`, `history`, `voucherHistory`) tidak berubah.
+  - Admin `member-detail`: kartu baru **Transaction History** (ID, Bill + tipe sync, Merchant, Outlet, Amount, Redeem, Status, Date, link ke `/transactions/:id`) dengan empty state dan badge jumlah baris; `DatePipe` ditambahkan ke `imports`. `npm run build` sukses.
+  - Smoke HTTP sementara 14 assertion lulus (jumlah baris = jumlah transaksi member, kolom lengkap, member tanpa transaksi → array kosong, field lama tetap ada, member tak dikenal `404`).
+- **2026-12-01 (lanjutan 5)** — Riwayat login di halaman detail user admin:
+  - `GET /api/admin/users/:id` (`admin.users.controller.js`) menambah array `loginHistory`: `SELECT id, userId, note, success, inputDate FROM users_logs WHERE userId = ? ORDER BY id DESC LIMIT 30` (log ditulis `auth.service.logLogin()` dengan `userId` numerik = `users.id`). Bentuk response lama (`user`, `tokens`, `merchants`) tidak berubah.
+  - Admin `user-detail`: kartu **Login History** (ID, Status Success/Failed, Note, Date waktu lokal) di bawah tabel token, dengan empty state dan badge jumlah baris. `npm run build` sukses.
+  - Smoke HTTP sementara 15 assertion lulus (401 tanpa JWT, jumlah baris = `min(total, 30)`, urut `id DESC`, semua baris milik user tsb, `success` 0/1, field lama tetap ada, user tanpa log → array kosong, user tak dikenal `404`).
 - **2026-11-30** — Sinkronisasi check EpixPOS (push epicExport → staging → commit):
   - Endpoint baru `POST /api/v1/pos/checks` (auth `x-api-key` vs `SYNC_API_KEY`) untuk bulk push maks 500 baris; data masuk staging `epicpos_sync_batch` + `epicpos_check_daily`, **tidak** langsung ke `transaction`.
   - Endpoint admin baru `/api/admin/imports/epicpos` (list/detail/rows/commit/delete); commit = upsert ke `transaction` dengan `syncType = 'EpixPOS'` tanpa menulis `points`.

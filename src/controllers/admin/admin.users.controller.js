@@ -92,7 +92,18 @@ const detail = async (req, res, next) => {
        ORDER BY id ASC`
     );
 
-    return success(res, { user, tokens, merchants }, 'User detail fetched');
+    // Riwayat login admin (maks 30 terbaru). Ditulis oleh `authService.logLogin()`
+    // dengan `userId` numerik, jadi dicocokkan langsung ke `users.id`.
+    const loginHistory = await query(
+      `SELECT id, userId, note, success, inputDate
+       FROM users_logs
+       WHERE userId = ?
+       ORDER BY id DESC
+       LIMIT 30`,
+      [id]
+    );
+
+    return success(res, { user, tokens, merchants, loginHistory }, 'User detail fetched');
   } catch (err) {
     return next(err);
   }

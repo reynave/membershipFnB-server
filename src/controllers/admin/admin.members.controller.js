@@ -31,17 +31,20 @@ const list = async (req, res, next) => {
     );
     const total = countRows[0].total;
 
-    const rows = await query(
-      `SELECT m.id, m.name, m.email, m.phone, m.birthdate, m.tierId, m.status, m.activated,
+    const q =  `SELECT m.id, m.name, m.email, m.phone, m.birthdate, m.tierId, m.status, m.activated,
               m.verified, m.inputDate, m.updateDate,
-              COALESCE(t.name, '') AS tierName
+              COALESCE(t.name, '') AS tierName,
+              (select sum(t.totalAmount) from transaction t where t.memberId = m.id and t.presence = 1) as totalTransactions
        FROM members m
        LEFT JOIN tier t ON m.tierId = t.id
        WHERE ${where}
        ORDER BY m.id DESC
-       LIMIT ${Number(pageSize)} OFFSET ${Number(offset)}`,
+       LIMIT ${Number(pageSize)} OFFSET ${Number(offset)}`;
+    const rows = await query(
+     q,
       params
     );
+    console.log(q);
 
     return success(res, { total, page, pageSize, rows }, 'Members fetched');
   } catch (err) {
@@ -120,11 +123,28 @@ const detail = async (req, res, next) => {
       [id]
     );
 
+    // Riwayat transaksi member (maks 50 terbaru). `transaction.memberId` adalah
+    // kode member berbentuk string, jadi dicocokkan persis dengan `members.id`
+    // (sama seperti agregat `totalTransactions` di `list()`); transaksi tanpa
+    // member (`''` / `'0'`) otomatis tidak ikut.
+    const transactionHistory = await query(
+      `SELECT t.id, t.bill, t.billDate, t.totalAmount, t.totalRedeem,
+              t.redeemCode, t.approvalCode, t.status, t.syncType, t.outletCode, t.note,
+              COALESCE(mc.name, '-') AS merchantName
+       FROM transaction t
+       LEFT JOIN merchant mc ON t.merchantId = mc.id
+       WHERE t.memberId = ? AND t.presence = 1
+       ORDER BY t.id DESC
+       LIMIT 50`,
+      [id]
+    );
+
     return success(res, {
       member:  members[0],
       balance: balanceRows[0],
       history,
-      voucherHistory
+      voucherHistory,
+      transactionHistory
     }, 'Member detail fetched');
   } catch (err) {
     return next(err);

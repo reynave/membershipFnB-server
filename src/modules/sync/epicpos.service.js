@@ -480,6 +480,8 @@ const commitBatch = async (batchId, options = {}) => {
     );
 
     const merchantId = resolveMerchantId(batch.outletCode);
+    // Outlet pencatat transaksi diambil dari header staging, bukan dari baris check.
+    const outletCode = clip(String(batch.outletCode || '').trim(), 250);
     let inserted = 0;
     let updated = 0;
 
@@ -487,12 +489,13 @@ const commitBatch = async (batchId, options = {}) => {
       // eslint-disable-next-line no-await-in-loop
       const [result] = await connection.query(
         `INSERT INTO transaction
-           (checkUid, memberId, merchantId, bill, totalAmount, totalRedeem,
+           (checkUid, memberId, merchantId, outletCode, bill, totalAmount, totalRedeem,
             redeemCode, approvalCode, billDate, note, syncType)
-         VALUES (?, ?, ?, ?, ?, 0, '', '', ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            checkUid = VALUES(checkUid),
            memberId = VALUES(memberId),
+           outletCode = VALUES(outletCode),
            totalAmount = VALUES(totalAmount),
            billDate = VALUES(billDate),
            note = VALUES(note),
@@ -501,6 +504,7 @@ const commitBatch = async (batchId, options = {}) => {
           row.checkUid,
           row.memberId,
           merchantId,
+          outletCode,
           row.bill,
           row.totalAmount,
           row.billDate,
