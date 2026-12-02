@@ -332,7 +332,7 @@ Auth admin = JWT Bearer dari `POST /api/admin/auth/login` (tabel `users`).
 | GET | `/api/admin/redemptions` | JWT | List redeem point |
 | GET | `/api/admin/redemptions/:id` | JWT | Detail redeem |
 | GET | `/api/admin/tiers` | JWT | List tier |
-| GET | `/api/admin/transactions` | JWT | Ledger transaksi (tabel utama `transaction`, filter search/`type=redeem`/`outletCode`/rentang tanggal; tidak membaca tabel `points`) |
+| GET | `/api/admin/transactions` | JWT | Ledger transaksi (tabel utama `transaction`, filter search/`type=redeem`/`outletCode`/rentang **`billDate`** lewat `inputDateFrom` & `inputDateTo`; tidak membaca tabel `points`) |
 | GET | `/api/admin/transactions/outlets` | JWT | Daftar outlet unik (`transaction.outletCode`, `presence = 1`, tanpa nilai kosong) untuk dropdown "Select Outlet" — balasan `{ total, rows: [...] }` |
 | GET | `/api/admin/transactions/:id` | JWT | Detail transaksi by `transaction.id` |
 | GET | `/api/admin/points` | JWT | Buku besar point + filter (search/type/archived/rentang tanggal) + `summary` |
@@ -644,6 +644,10 @@ npm start
 
 ## 15. Changelog Dokumen
 
+- **2026-12-02** — Filter tanggal ledger transaksi admin memakai `billDate`:
+  - `buildFilter()` (`src/controllers/admin/admin.transactions.controller.js`): kondisi rentang `inputDateFrom`/`inputDateTo` diubah dari `DATE(t.inputDate)` menjadi `DATE(t.billDate)` (tanggal nota dari POS). Nama query param **tidak** berubah (`?inputDateFrom=&inputDateTo=`) supaya kontrak API tetap; `t.inputDate` (tanggal baris masuk server) hanya untuk audit.
+  - Admin `/transactions`: label datepicker menjadi **Bill Date From** / **Bill Date To**, header kolom `DATE` → `BILL DATE`, empty state menyebut Bill Date. `npm run build` sukses.
+  - Verifikasi: `node --check` controller + SQL final dicek lewat `?debugSql=1` (`WHERE ... DATE(t.billDate) >= ? AND DATE(t.billDate) <= ?`).
 - **2026-12-01** — Commit EpixPOS kini mengisi `transaction.outletCode`:
   - `commitBatch()` (`src/modules/sync/epicpos.service.js`) menulis `outletCode` dari header `epicpos_sync_batch.outletCode` (maks 250 char) pada `INSERT ... ON DUPLICATE KEY UPDATE` ke `transaction`, sehingga transaksi EpixPOS bisa difilter per outlet dan ikut ter-update saat commit ulang.
   - Smoke test `scripts/test-epicpos-sync-http.js` assertion #14 diperluas untuk memverifikasi `transaction.outletCode` (21 assertion, lulus).

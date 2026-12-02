@@ -8,7 +8,7 @@ const DATE_LITERAL = /^\d{4}-\d{2}-\d{2}$/;
 // SQL daftar + detail transaksi — SEMUA JOIN ADA DI SINI (satu tempat).
 //
 // Endpoint di router:
-//   GET /api/admin/transactions           -> list (filter: search, type, outletCode, inputDateFrom/To)
+//   GET /api/admin/transactions           -> list (filter: search, type, outletCode, inputDateFrom/To = rentang billDate)
 //   GET /api/admin/transactions/outlets   -> daftar outlet unik untuk dropdown filter
 //   GET /api/admin/transactions/:id       -> detail
 //
@@ -89,6 +89,13 @@ const buildFilter = (req) => {
   const search        = req.query.search ? `%${req.query.search}%` : null;
   const type          = req.query.type || ''; // hanya 'redeem' (lihat catatan di bawah)
   const outletCode    = req.query.outletCode ? String(req.query.outletCode).trim() : '';
+
+  // `inputDateFrom` / `inputDateTo` adalah nama parameter rentang tanggal yang
+  // sudah dipakai klien admin (pola sama dengan `admin.points.controller.js`),
+  // tetapi yang difilter adalah **bill date** (`t.billDate` = tanggal nota dari
+  // POS; kolom DATE di tabel admin), bukan `t.inputDate` (tanggal baris masuk
+  // server yang hanya dipakai untuk audit). Filter tanggal = kemarin s/d hari
+  // ini akan menghitung transaksi berdasarkan tanggal bill-nya.
   const inputDateFrom = req.query.inputDateFrom ? String(req.query.inputDateFrom) : '';
   const inputDateTo   = req.query.inputDateTo   ? String(req.query.inputDateTo)   : '';
 
@@ -133,13 +140,15 @@ const buildFilter = (req) => {
     params.push(search, search, search, search, search);
   }
 
+  // Rentang tanggal berdasarkan BILL DATE (`t.billDate`), bukan `t.inputDate`,
+  // supaya hasil filter konsisten dengan tanggal yang tampil di tabel admin.
   if (inputDateFrom) {
-    whereClauses.push('DATE(t.inputDate) >= ?');
+    whereClauses.push('DATE(t.billDate) >= ?');
     params.push(inputDateFrom);
   }
 
   if (inputDateTo) {
-    whereClauses.push('DATE(t.inputDate) <= ?');
+    whereClauses.push('DATE(t.billDate) <= ?');
     params.push(inputDateTo);
   }
 
