@@ -13,7 +13,13 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/x-dbase',
   'application/x-dbf-db',
   'application/vnd.dbase',
-  'application/x-dbf-file'
+  'application/x-dbf-file',
+  // The browser fills the multipart Content-Type from the OS file association,
+  // not from the bytes. On a machine where `.dbf` has no registered MIME type
+  // (no dBASE / FoxPro / Office installed) Edge/Chrome fall back to
+  // `text/plain`, so a genuine .dbf would be rejected before it is parsed.
+  // The extension + the DBF header parser below remain the real guard.
+  'text/plain'
 ]);
 
 /**
@@ -48,8 +54,11 @@ const fileFilter = (_req, file, cb) => {
     return cb(error);
   }
 
-  // Browsers report DBF uploads inconsistently; the extension is the primary
-  // guard, so only reject MIME types that are clearly something else.
+  // Browsers report DBF uploads inconsistently (`application/x-dbf`,
+  // `application/octet-stream` or `text/plain` depending on the client OS
+  // association). The extension is the primary guard and the content is
+  // validated by the DBF header parser, so only reject MIME types that are
+  // clearly something else (e.g. `application/pdf`, `image/png`).
   if (mimetype && !ALLOWED_MIME_TYPES.has(mimetype)) {
     const error = new Error(
       `Unsupported content type "${file.mimetype}". Upload the Igourmate export as .dbf`
