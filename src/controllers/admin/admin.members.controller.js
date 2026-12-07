@@ -3,6 +3,29 @@ const { success } = require('../../helpers/response');
 
 const DEFAULT_PAGE_SIZE = 20;
 
+// `birthdate`/`jointDate` dibaca mysql2 sebagai `Date` (kolom DATE) atau string
+// 'YYYY-MM-DD' (kolom VARCHAR). Tanggal nol '0000-00-00' menjadi `Invalid Date`,
+// yang kalau dikirim apa adanya tampil "Invalid Date" di UI. Normalisasi ke
+// 'YYYY-MM-DD' atau null agar halaman detail cukup menampilkan '-' bila kosong.
+const pad2 = (value) => String(value).padStart(2, '0');
+
+const formatDateOnly = (value) => {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      return null;
+    }
+
+    return `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}`;
+  }
+
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(String(value).trim());
+  return match && match[1] !== '0000-00-00' ? match[1] : null;
+};
+
 const list = async (req, res, next) => {
   try {
     const page     = Math.max(1, parseInt(req.query.page)     || 1);
@@ -65,8 +88,8 @@ const detail = async (req, res, next) => {
     }
 
     const members = await query(
-      `SELECT m.id, m.name, m.email, m.phone, m.birthdate, m.tierId, m.status, m.activated,
-              m.verified, m.inputDate, m.updateDate,
+      `SELECT m.id, m.name, m.email, m.phone, m.birthdate, m.address, m.sex, m.jointDate,
+              m.tierId, m.status, m.activated, m.verified, m.inputDate, m.updateDate,
               COALESCE(t.name, '') AS tierName
        FROM members m
        LEFT JOIN tier t ON m.tierId = t.id
@@ -139,8 +162,14 @@ const detail = async (req, res, next) => {
       [id]
     );
 
+    const member = {
+      ...members[0],
+      birthdate: formatDateOnly(members[0].birthdate),
+      jointDate: formatDateOnly(members[0].jointDate)
+    };
+
     return success(res, {
-      member:  members[0],
+      member,
       balance: balanceRows[0],
       history,
       voucherHistory,

@@ -56,6 +56,28 @@ Baris:
 | `email` | Maks 190. Kosong → diisi `id`. |
 | `birthdate` | `YYYY-MM-DD` atau ISO datetime; tidak valid/kosong → `1990-01-01`. |
 | `name` | Maks 120; kosong → diisi `id`. |
+| `address` | Teks alamat (maks 500). Sumber: DBF `FDELIADDR1` → SQL Server `Member.Street`. Kosong → `''`. |
+| `sex` | Gender `Male`/`Female`. Sumber: DBF `FSEX` → SQL Server `Member.Gender` (`'Male'/'FEMALE'` diseragamkan). Kosong → `''`. |
+| `jointDate` | Tanggal join `YYYY-MM-DD`. Sumber: DBF `FJOINDATE` → SQL Server `Member.RegDate`. Tidak valid → `''`. |
+| `tierId` | Angka kelas member (`TINYINT UNSIGNED`). Sumber: DBF `FMCLASS` → SQL Server `Member.MemberType` (teks `'0001'` → `1`). Kosong/non-numerik → `0`. |
+
+### Peta field DBF EpixPOS → `members`
+
+Empat field DBF yang sebelumnya tertinggal sekarang dipetakan lewat SQL Server
+`Member` (karena `member.js` membaca SQL Server, bukan file DBF langsung):
+
+| Field DBF | Kolom SQL Server | Kolom `members` | Catatan |
+| --- | --- | --- | --- |
+| `FDELIADDR1` | `Street` | `address` | Teks, di-trim. |
+| `FSEX` | `Gender` | `sex` | `Male`/`FEMALE` → `Male`/`Female`. |
+| `FJOINDATE` | `RegDate` | `jointDate` | Diambil bagian tanggal `YYYY-MM-DD`. |
+| `FMCLASS` | `MemberType` | `tierId` | Teks `'0001'` → angka `1`. |
+
+`initDatabase` menambahkan/memperbaiki kolom ini otomatis (idempoten) untuk
+database lama: `address` TEXT (nullable), `sex` VARCHAR(10), `jointDate`
+VARCHAR(10). `jointDate` sengaja disimpan sebagai string `YYYY-MM-DD` agar
+perluasan kolom lama `VARCHAR(3)` tidak mengubah data kosong menjadi tanggal nol.
+
 
 epicExport sudah merapikan baris sebelum request (`memberSync.service.js`):
 teks di-trim, placeholder `' 0 '` dikirim sebagai string kosong, dan `name`
@@ -81,8 +103,9 @@ SQL inti (parameterized):
 
 ```sql
 INSERT IGNORE INTO members
-  (id, phone, email, name, birthdate, password_hash, verified, activated)
-VALUES (?, ?, ?, ?, ?, ?, 0, 0), ...
+  (id, phone, email, name, birthdate, address, sex, jointDate, tierId,
+   password_hash, verified, activated)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0), ...
 ```
 
 ## 4. Response

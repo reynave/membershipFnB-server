@@ -138,6 +138,63 @@ const query = async (sql, params = []) => {
   }
 };
 
+/**
+ * Pastikan kolom profil tambahan hasil sync EpixPOS ada di `members`.
+ *
+ * `CREATE TABLE IF NOT EXISTS` di `initDatabase` hanya berlaku untuk database
+ * baru. Database lama (dev maupun production) bisa belum punya kolom ini atau
+ * masih memakai tipe yang terlalu sempit, sehingga kolom di-ADD/MODIFY idempoten
+ * di sini:
+ *   - `address`  TEXT (nullable)          -> dari `Member.Street` (DBF FDELIADDR1)
+ *   - `sex`      VARCHAR(10) NOT NULL ''  -> dari `Member.Gender` (DBF FSEX)
+ *   - `jointDate` VARCHAR(10) NOT NULL '' -> dari `Member.RegDate` (DBF FJOINDATE),
+ *                                             disimpan `YYYY-MM-DD`
+ *
+ * `tierId` (TINYINT) hanya ditambahkan bila benar-benar belum ada, karena sudah
+ * dipakai skema lama.
+ */
+const ensureMembersColumns = async () => {
+  const columns = await query(
+    `SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'members'`
+  );
+  const byName = new Map(columns.map((column) => [column.COLUMN_NAME, column]));
+
+  if (!byName.has('tierId')) {
+    await query('ALTER TABLE members ADD COLUMN tierId TINYINT UNSIGNED NOT NULL DEFAULT 0');
+  }
+
+  if (!byName.has('address')) {
+    await query('ALTER TABLE members ADD COLUMN address TEXT NULL DEFAULT NULL');
+  } else if (byName.get('address').IS_NULLABLE === 'NO') {
+    // NOT NULL TEXT tanpa default membuat INSERT lama gagal di MySQL strict mode.
+    await query('ALTER TABLE members MODIFY address TEXT NULL DEFAULT NULL');
+  }
+
+  const sexColumn = byName.get('sex');
+  if (!sexColumn) {
+    await query("ALTER TABLE members ADD COLUMN sex VARCHAR(10) NOT NULL DEFAULT ''");
+  } else if (
+    sexColumn.DATA_TYPE !== 'varchar' ||
+    Number(sexColumn.CHARACTER_MAXIMUM_LENGTH) < 10
+  ) {
+    await query("ALTER TABLE members MODIFY sex VARCHAR(10) NOT NULL DEFAULT ''");
+  }
+
+  const jointDateColumn = byName.get('jointDate');
+  if (!jointDateColumn) {
+    await query("ALTER TABLE members ADD COLUMN jointDate VARCHAR(10) NOT NULL DEFAULT ''");
+  } else if (
+    jointDateColumn.DATA_TYPE !== 'varchar' ||
+    Number(jointDateColumn.CHARACTER_MAXIMUM_LENGTH) < 10
+  ) {
+    // VARCHAR(3) tidak cukup untuk 'YYYY-MM-DD'; perlebar tanpa konversi agar
+    // nilai kosong lama tetap '' (bukan tanggal zero).
+    await query("ALTER TABLE members MODIFY jointDate VARCHAR(10) NOT NULL DEFAULT ''");
+  }
+};
+
 const initDatabase = async () => {
   await query(`
     CREATE TABLE IF NOT EXISTS users (
@@ -162,6 +219,9 @@ const initDatabase = async () => {
       name VARCHAR(120) NOT NULL,
       email VARCHAR(190) NOT NULL,
       birthdate DATE NOT NULL DEFAULT '1990-01-01',
+      address TEXT NULL DEFAULT NULL,
+      sex VARCHAR(10) NOT NULL DEFAULT '',
+      jointDate VARCHAR(10) NOT NULL DEFAULT '',
       password_hash VARCHAR(255) NOT NULL,
       status TINYINT NOT NULL DEFAULT 1,
       verified TINYINT NOT NULL DEFAULT 0,
@@ -174,6 +234,10 @@ const initDatabase = async () => {
       UNIQUE KEY phone (phone)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
+
+  // Database lama tidak terkena CREATE TABLE IF NOT EXISTS di atas: pastikan
+  // kolom profil tambahan (address/sex/jointDate) ada dan bertipe benar.
+  await ensureMembersColumns();
 };
 
 module.exports = {

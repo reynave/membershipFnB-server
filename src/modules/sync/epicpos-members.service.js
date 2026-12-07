@@ -16,6 +16,9 @@ const MEMBER_ID_MAX_LENGTH = 50;
 const PHONE_MAX_LENGTH = 50;
 const EMAIL_MAX_LENGTH = 190;
 const NAME_MAX_LENGTH = 120;
+const ADDRESS_MAX_LENGTH = 500;
+const SEX_MAX_LENGTH = 10;
+const TIER_ID_MAX = 255;
 const DATABASE_MAX_LENGTH = 128;
 
 // Kolom `members.birthdate` NOT NULL; nilai DOB kosong/tidak valid memakai
@@ -49,6 +52,70 @@ const normaliseBirthdate = (value) => {
   }
 
   return dateOnly;
+};
+
+// --- Profil tambahan hasil mapping DBF EpixPOS -------------------------------
+// FDELIADDR1 -> address, FSEX -> sex, FJOINDATE -> jointDate, FMCLASS -> tierId.
+// epicExport sudah menormalkan sebagian, tetapi server tidak mempercayai klien
+// sehingga normalisasi diulang (idempoten).
+
+const normaliseAddress = (value) => {
+  const text = String(value === null || value === undefined ? '' : value).trim();
+
+  // POS memakai '0' sebagai placeholder "tidak ada data" (lihat normaliseText epikExport).
+  return clip(text === '0' ? '' : text, ADDRESS_MAX_LENGTH);
+};
+
+const normaliseSex = (value) => {
+  const text = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+
+  if (!text || text === '0') {
+    return '';
+  }
+
+  if (text === 'm' || text.startsWith('mal') || text === 'l' || text.startsWith('lak')) {
+    return 'Male';
+  }
+
+  if (text === 'f' || text.startsWith('fem') || text.startsWith('per')) {
+    return 'Female';
+  }
+
+  return clip(text.charAt(0).toUpperCase() + text.slice(1), SEX_MAX_LENGTH);
+};
+
+// Disimpan sebagai string 'YYYY-MM-DD' (kolom `jointDate` VARCHAR(10)); tidak
+// valid/kosong -> '' (bukan null, karena kolom NOT NULL DEFAULT '').
+const normaliseJoinDate = (value) => {
+  const text = String(value === null || value === undefined ? '' : value).trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+
+  if (!match) {
+    return '';
+  }
+
+  const dateOnly = `${match[1]}-${match[2]}-${match[3]}`;
+  const probe = new Date(`${dateOnly}T00:00:00Z`);
+
+  if (Number.isNaN(probe.getTime()) || probe.toISOString().slice(0, 10) !== dateOnly) {
+    return '';
+  }
+
+  return dateOnly;
+};
+
+// `MemberType`/FMCLASS berupa teks '0001'; `members.tierId` angka (TINYINT UNSIGNED).
+const normaliseTierId = (value) => {
+  const text = String(value === null || value === undefined ? '' : value).trim();
+  const digits = text.replace(/[^0-9]/g, '');
+
+  if (!digits) {
+    return 0;
+  }
+
+  const parsed = Number.parseInt(digits, 10);
+
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= TIER_ID_MAX ? parsed : 0;
 };
 
 /**
@@ -95,6 +162,10 @@ const normaliseMemberRow = (raw, index) => {
     email,
     name,
     birthdate: normaliseBirthdate(payload.birthdate),
+    address: normaliseAddress(payload.address),
+    sex: normaliseSex(payload.sex),
+    jointDate: normaliseJoinDate(payload.jointDate),
+    tierId: normaliseTierId(payload.tierId),
     issues
   };
 };
@@ -178,17 +249,29 @@ const insertMembers = async (rows) => {
   let inserted = 0;
 
   for (const chunk of chunkRows(rows, CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, 0, 0)').join(', ');
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)').join(', ');
     const params = [];
 
     for (const row of chunk) {
-      params.push(row.id, row.phone, row.email.toLowerCase(), row.name.replace("00", ""), row.birthdate, passwordHash);
+      params.push(
+        row.id,
+        row.phone,
+        row.email.toLowerCase(),
+        row.name.replace("00", ""),
+        row.birthdate,
+        row.address,
+        row.sex,
+        row.jointDate,
+        row.tierId,
+        passwordHash
+      );
     }
 
     // eslint-disable-next-line no-await-in-loop
     const result = await query(
       `INSERT IGNORE INTO members
-         (id, phone, email, name, birthdate, password_hash, verified, activated)
+         (id, phone, email, name, birthdate, address, sex, jointDate, tierId,
+          password_hash, verified, activated)
        VALUES ${placeholders}`,
       params
     );
@@ -326,6 +409,10 @@ module.exports = {
   syncMembers,
   normaliseMemberRow,
   normaliseBirthdate,
+  normaliseAddress,
+  normaliseSex,
+  normaliseJoinDate,
+  normaliseTierId,
   MAX_ROWS_PER_REQUEST
 };
 

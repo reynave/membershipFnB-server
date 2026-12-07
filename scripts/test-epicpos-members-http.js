@@ -78,14 +78,22 @@ const start = async () => {
         phone: `${PREFIX}PHONE1`,
         email: `${PREFIX}a1@example.com`,
         birthdate: '1990-05-06',
-        name: '  Test A1  '
+        name: '  Test A1  ',
+        address: '  PIK 2  ',
+        sex: 'FEMALE',
+        jointDate: '2026-11-22T14:15:47.000Z',
+        tierId: '0001'
       },
       {
         id: `${PREFIX}B1`,
         phone: '',
         email: '',
         birthdate: '',
-        name: ''
+        name: '',
+        address: '',
+        sex: '',
+        jointDate: '',
+        tierId: ''
       },
       {
         id: `${PREFIX}C1`,
@@ -147,6 +155,7 @@ const start = async () => {
     const stored = await query(
       `SELECT id, phone, email, name,
               DATE_FORMAT(birthdate, '%Y-%m-%d') AS birthdate,
+              address, sex, jointDate, tierId,
               password_hash
          FROM members
         WHERE id IN (?, ?, ?)`,
@@ -166,16 +175,24 @@ const start = async () => {
         a1.email === `${PREFIX}a1@example.com`.toLowerCase() &&
         a1.name === 'Test A1' &&
         a1.birthdate === '1990-05-06' &&
+        a1.address === 'PIK 2' &&
+        a1.sex === 'Female' &&
+        a1.jointDate === '2026-11-22' &&
+        Number(a1.tierId) === 1 &&
         /^\$2/.test(a1.password_hash || ''),
-      'A1 keeps phone/email, trims the name and gets a bcrypt password hash'
+      'A1 keeps phone/email, trims the name, maps address/sex/jointDate/tierId and gets a bcrypt password hash'
     );
     assert(
       b1 &&
         b1.phone === `${PREFIX}B1` &&
         b1.email === `${PREFIX}B1`.toLowerCase() &&
         b1.name === `${PREFIX}B1` &&
-        b1.birthdate === '1990-01-01',
-      'empty phone/email/name/DOB fall back to the member code and default birthdate'
+        b1.birthdate === '1990-01-01' &&
+        b1.address === '' &&
+        b1.sex === '' &&
+        b1.jointDate === '' &&
+        Number(b1.tierId) === 0,
+      'empty phone/email/name/DOB/profile fields fall back to the member code, default birthdate and blank profile'
     );
     assert(
       c1 && c1.birthdate === '1990-01-01',
